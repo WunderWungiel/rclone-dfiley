@@ -256,6 +256,25 @@ func sessionRejected(res *http.Response) bool {
 		res.StatusCode == http.StatusUnauthorized || redirectsToLogin(res))
 }
 
+// fileForm submits a form under /user/files and checks the expected redirect.
+func (c *client) fileForm(ctx context.Context, endpoint string, form url.Values) error {
+	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	res, err := c.call(ctx, http.MethodPost, "/user/files/"+endpoint, headers, []byte(form.Encode()), false)
+	if err != nil {
+		if res != nil && res.StatusCode == http.StatusNotFound {
+			return fs.ErrorObjectNotFound
+		}
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	location, err := res.Location()
+	if res.StatusCode != http.StatusFound || err != nil || location.Host != res.Request.URL.Host ||
+		location.Scheme != res.Request.URL.Scheme || location.Path != "/user/files" {
+		return fmt.Errorf("unexpected dfiley response for %s: HTTP %d", endpoint, res.StatusCode)
+	}
+	return nil
+}
+
 // send paces each HTTP attempt. A fresh reader per attempt preserves chunk
 // bodies across transport retries. Error responses retain status and headers.
 func (c *client) send(ctx context.Context, method, path string, headers http.Header, body []byte, retry bool) (*http.Response, error) {

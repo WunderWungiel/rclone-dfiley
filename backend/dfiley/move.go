@@ -152,7 +152,7 @@ func (f *Fs) moveFile(ctx context.Context, id, filename string) error {
 
 func (f *Fs) renameFile(ctx context.Context, id, filename string, form url.Values) error {
 	form.Set("filename", filename)
-	if err := f.client.fileForm(ctx, id, "update", form); err != nil {
+	if err := f.client.fileForm(ctx, url.PathEscape(id)+"/update", form); err != nil {
 		return err
 	}
 	// Laravel can return the same redirect when it rejects a field.

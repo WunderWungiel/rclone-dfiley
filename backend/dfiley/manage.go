@@ -1,0 +1,169 @@
+package dfiley
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/rclone/rclone/fs"
+)
+
+// The web UI presents at most 20 files per page for bulk deletion.
+const deleteBatchSize = 20
+
+// Mkdir succeeds without creating anything because directories are virtual.
+func (f *Fs) Mkdir(ctx context.Context, _ string) error { return ctx.Err() }
+
+// Rmdir succeeds once the virtual directory has no files beneath it.
+func (f *Fs) Rmdir(ctx context.Context, dir string) error {
+	prefix, err := f.directoryPrefix(dir)
+	if err != nil {
+		return err
+	}
+	unlock := f.lockPublication()
+	defer unlock()
+	f.DirCacheFlush()
+	nonEmpty := false
+	err = f.scanFiles(ctx, func(file listedFile) bool {
+		nonEmpty = strings.HasPrefix(f.opt.Enc.ToStandardPath(file.name), prefix)
+		return !nonEmpty
+	})
+	if err != nil {
+		return err
+	}
+	if nonEmpty {
+		return fs.ErrorDirectoryNotEmpty
+	}
+	return nil
+}
+
+func (f *Fs) directoryPrefix(dir string) (string, error) {
+	dir = path.Clean(strings.TrimLeft(dir, "/"))
+	if dir == ".." || strings.HasPrefix(dir, "../") {
+		return "", fs.ErrorDirNotFound
+	}
+	fullPath := path.Join(f.root, dir)
+	if f.root != "" && fullPath != f.root && !strings.HasPrefix(fullPath, f.root+"/") {
+		return "", fs.ErrorDirNotFound
+	}
+	if fullPath == "." {
+		return "", nil
+	}
+	return fullPath + "/", nil
+}
+
+// Remove deletes the file by ID and invalidates the virtual directory listing.
+func (o *Object) Remove(ctx context.Context) error {
+	unlock := o.fs.lockPublication()
+	defer unlock()
+	defer o.fs.DirCacheFlush()
+	return o.fs.deleteFile(ctx, o.id)
+}
+
+func (f *Fs) deleteFile(ctx context.Context, id string) error {
+	err := f.client.fileForm(ctx, url.PathEscape(id)+"/delete", url.Values{"_method": {"DELETE"}})
+	if errors.Is(err, fs.ErrorObjectNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, found, err := f.fileNameByID(ctx, id)
+	if err == nil && found {
+		return errors.New("dfiley still lists the file after deletion")
+	}
+	return err
+}
+
+// Purge deletes all files beneath dir, including files in its virtual subdirectories.
+func (f *Fs) Purge(ctx context.Context, dir string) error {
+	prefix, err := f.directoryPrefix(dir)
+	if err != nil {
+		return err
+	}
+	unlock := f.lockPublication()
+	defer unlock()
+	defer f.DirCacheFlush()
+
+	// Collect IDs before deleting so the pagination cannot shift underneath us.
+	var ids []string
+	selected := make(map[string]bool)
+	err = f.scanFiles(ctx, func(file listedFile) bool {
+		if !selected[file.id] && strings.HasPrefix(f.opt.Enc.ToStandardPath(file.name), prefix) {
+			ids = append(ids, file.id)
+			selected[file.id] = true
+		}
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		if prefix == "" {
+			return nil // The account root exists even when empty.
+		}
+		return fs.ErrorDirNotFound
+	}
+
+	submitted := 0
+	for batch := range slices.Chunk(ids, deleteBatchSize) {
+		form := url.Values{"ids": {strings.Join(batch, ",")}}
+		if err := f.client.fileForm(ctx, "delete/all", form); err != nil {
+			return fmt.Errorf("dfiley purge stopped after submitting %d of %d file IDs: %w", submitted, len(ids), err)
+		}
+		submitted += len(batch)
+	}
+
+	// A redirect can also mean dfiley rejected the submitted IDs.
+	var remainingID string
+	err = f.scanFiles(ctx, func(file listedFile) bool {
+		if selected[file.id] {
+			remainingID = file.id
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		return fmt.Errorf("checking dfiley purge: %w", err)
+	}
+	if remainingID != "" {
+		return fmt.Errorf("dfiley still lists file %s after bulk deletion", remainingID)
+	}
+	return nil
+}
+
+var freeSpacePattern = regexp.MustCompile(`\bclientReminingSpace\s*:\s*(?:"([0-9]+)"|([0-9]+))\s*[,}]`)
+
+// About reports the account's free bytes from the web uploader configuration.
+func (f *Fs) About(ctx context.Context) (*fs.Usage, error) {
+	// The protected file manager also embeds the uploader configuration.
+	res, err := f.client.call(ctx, http.MethodGet, "/user/files", nil, nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("loading dfiley upload configuration: %w", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("loading dfiley upload configuration: HTTP %d", res.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("reading dfiley upload configuration: %w", err)
+	}
+	match := freeSpacePattern.FindSubmatch(body)
+	if match == nil {
+		return nil, errors.New("dfiley upload configuration has no free space value")
+	}
+	free, err := strconv.ParseInt(string(match[1])+string(match[2]), 10, 64)
+	if err != nil {
+		return nil, errors.New("invalid dfiley free space value")
+	}
+	return &fs.Usage{Free: fs.NewUsageValue(free)}, nil
+}

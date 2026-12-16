@@ -106,47 +106,72 @@ func (f *Fs) listDirectories(ctx context.Context) (map[string]*directory, error)
 
 	dirs := map[string]*directory{"": {}}
 	seen := make(map[string]bool)
-	for page := 1; ; page++ {
-		files, next, err := f.listPage(ctx, page)
-		if err != nil {
-			return nil, fmt.Errorf("listing dfiley files page %d: %w", page, err)
+	err := f.scanFiles(ctx, func(file listedFile) bool {
+		if seen[file.id] {
+			return true
 		}
-		for _, file := range files {
-			if seen[file.id] {
-				continue
+		seen[file.id] = true
+		name := f.opt.Enc.ToStandardPath(file.name)
+		parts := strings.Split(name, "/")
+		// Empty components have no representation in an rclone path.
+		// Skip them rather than collapsing them onto a different file.
+		if slices.Contains(parts, "") {
+			fs.Logf(f, "Cannot list file %q because its name contains an empty path component", file.name)
+			return true
+		}
+		parent := ""
+		for _, child := range parts[:len(parts)-1] {
+			fullPath := path.Join(parent, child)
+			if dirs[fullPath] == nil {
+				dirs[fullPath] = &directory{}
+				dirs[parent].children = append(dirs[parent].children, child)
 			}
-			seen[file.id] = true
-			name := f.opt.Enc.ToStandardPath(file.name)
-			parts := strings.Split(name, "/")
-			// Empty components have no representation in an rclone path.
-			// Skip them rather than collapsing them onto a different file.
-			if slices.Contains(parts, "") {
-				fs.Logf(f, "Cannot list file %q because its name contains an empty path component", file.name)
-				continue
-			}
-			parent := ""
-			for _, child := range parts[:len(parts)-1] {
-				fullPath := path.Join(parent, child)
-				if dirs[fullPath] == nil {
-					dirs[fullPath] = &directory{}
-					dirs[parent].children = append(dirs[parent].children, child)
-				}
-				parent = fullPath
-			}
-			file.name = parts[len(parts)-1]
-			dirs[parent].files = append(dirs[parent].files, file)
+			parent = fullPath
 		}
-		if next == 0 {
-			break
-		}
-		if next != page+1 {
-			return nil, fmt.Errorf("unexpected dfiley listing page %d after page %d", next, page)
-		}
+		file.name = parts[len(parts)-1]
+		dirs[parent].files = append(dirs[parent].files, file)
+		return true
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	f.dirs = dirs
 	f.expiresAt = time.Now().Add(directoryCacheTTL)
 	return dirs, nil
+}
+
+// scanFiles reads the account listing directly. Returning false stops the scan.
+func (f *Fs) scanFiles(ctx context.Context, visit func(listedFile) bool) error {
+	for page := 1; ; page++ {
+		files, next, err := f.listPage(ctx, page)
+		if err != nil {
+			return fmt.Errorf("listing dfiley files page %d: %w", page, err)
+		}
+		for _, file := range files {
+			if !visit(file) {
+				return nil
+			}
+		}
+		if next == 0 {
+			return nil
+		}
+		if next != page+1 {
+			return fmt.Errorf("unexpected dfiley listing page %d after page %d", next, page)
+		}
+	}
+}
+
+func (f *Fs) fileNameByID(ctx context.Context, id string) (string, bool, error) {
+	var name string
+	err := f.scanFiles(ctx, func(file listedFile) bool {
+		if file.id != id {
+			return true
+		}
+		name = file.name
+		return false
+	})
+	return name, name != "", err
 }
 
 func (f *Fs) listPage(ctx context.Context, page int) ([]listedFile, int, error) {

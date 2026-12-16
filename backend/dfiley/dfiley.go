@@ -156,9 +156,6 @@ func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
 func (f *Fs) Hashes() hash.Set         { return hash.Set(hash.None) }
 func (f *Fs) Features() *fs.Features   { return f.features }
 
-func (f *Fs) Mkdir(context.Context, string) error { return fs.ErrorNotImplemented }
-func (f *Fs) Rmdir(context.Context, string) error { return fs.ErrorNotImplemented }
-
 // Object is a file in the dfiley account.
 type Object struct {
 	fs     *Fs
@@ -181,13 +178,13 @@ func (o *Object) Hash(context.Context, hash.Type) (string, error) {
 
 func (o *Object) SetModTime(context.Context, time.Time) error { return fs.ErrorCantSetModTime }
 
-func (o *Object) Remove(context.Context) error { return fs.ErrorNotImplemented }
-
 var (
 	_ fs.Fs              = (*Fs)(nil)
 	_ fs.DirCacheFlusher = (*Fs)(nil)
 	_ fs.Mover           = (*Fs)(nil)
 	_ fs.DirMover        = (*Fs)(nil)
+	_ fs.Purger          = (*Fs)(nil)
+	_ fs.Abouter         = (*Fs)(nil)
 	_ fs.Object          = (*Object)(nil)
 	_ fs.IDer            = (*Object)(nil)
 )
