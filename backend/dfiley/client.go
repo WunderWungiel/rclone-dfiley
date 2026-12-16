@@ -76,6 +76,9 @@ func newClient(ctx context.Context, opt *Options, baseURL string) (*client, erro
 		}
 		// Keys are often shown in space separated groups.
 		otpSecret = strings.ReplaceAll(otpSecret, " ", "")
+		if otpSecret == "" {
+			return nil, errors.New("invalid dfiley otp_secret_key: empty")
+		}
 		if _, err := totp.GenerateCode(otpSecret, time.Now()); err != nil {
 			return nil, fmt.Errorf("invalid dfiley otp_secret_key: %w", err)
 		}
@@ -171,25 +174,40 @@ func (c *client) ensureSession(ctx context.Context, rejected *session) error {
 		return nil
 	}
 	c.session = nil
+	var token string
+	var err error
+	for range 2 {
+		token, err = c.refreshSession(ctx)
+		if !errors.Is(err, errSessionExpired) {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	c.session = &session{token: token}
+	return nil
+}
+
+// refreshSession loads a CSRF token, logging in and passing 2FA when needed.
+func (c *client) refreshSession(ctx context.Context) (string, error) {
 	token, err := c.loadToken(ctx, "/user/files")
 	if err == nil {
-		c.session = &session{token: token}
-		return nil
+		return token, nil
 	}
 	if errors.Is(err, errSessionExpired) {
 		token, err = c.login(ctx)
 	} else if !errors.Is(err, errTwoFactorRequired) {
-		return fmt.Errorf("loading dfiley CSRF token: %w", err)
+		return "", fmt.Errorf("loading dfiley CSRF token: %w", err)
 	}
 	// The remember cookie or the password may only get us to the code page.
 	if errors.Is(err, errTwoFactorRequired) {
 		token, err = c.verifyTwoFactor(ctx)
 	}
 	if err != nil {
-		return fmt.Errorf("dfiley login failed: %w", err)
+		return "", fmt.Errorf("dfiley login failed: %w", err)
 	}
-	c.session = &session{token: token}
-	return nil
+	return token, nil
 }
 
 func (c *client) login(ctx context.Context) (string, error) {
@@ -235,9 +253,15 @@ func (c *client) verifyTwoFactor(ctx context.Context) (string, error) {
 	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
 	res, err := c.send(ctx, http.MethodPost, twoFactorPath, headers, []byte(form.Encode()), false)
 	if err != nil {
+		if sessionExpired(res) {
+			return "", errSessionExpired
+		}
 		return "", err
 	}
 	_ = res.Body.Close()
+	if sessionExpired(res) {
+		return "", errSessionExpired
+	}
 	token, err = c.loadToken(ctx, "/user/files")
 	if errors.Is(err, errTwoFactorRequired) {
 		return "", errors.New("dfiley rejected the 2FA code: check otp_secret_key and your computer's clock")
@@ -308,10 +332,13 @@ func redirectsTo(res *http.Response, path string) bool {
 		location.Host == res.Request.URL.Host && location.Path == path
 }
 
-func sessionRejected(res *http.Response) bool {
+func sessionExpired(res *http.Response) bool {
 	return res != nil && (res.StatusCode == statusPageExpired ||
-		res.StatusCode == http.StatusUnauthorized || redirectsTo(res, "/login") ||
-		redirectsTo(res, twoFactorPath))
+		res.StatusCode == http.StatusUnauthorized || redirectsTo(res, "/login"))
+}
+
+func sessionRejected(res *http.Response) bool {
+	return res != nil && (sessionExpired(res) || redirectsTo(res, twoFactorPath))
 }
 
 // fileForm submits a form under /user/files and checks the expected redirect.

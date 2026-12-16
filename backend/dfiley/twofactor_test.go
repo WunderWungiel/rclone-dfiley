@@ -24,6 +24,9 @@ type twoFactorSite struct {
 	next     int
 	logins   int
 	codes    int
+
+	// expireCodes makes the first n code submissions expire the session.
+	expireCodes int
 }
 
 func (s *twoFactorSite) start(w http.ResponseWriter, verified bool) {
@@ -62,6 +65,13 @@ func (s *twoFactorSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, page)
 	case r.URL.Path == "/checkpoint/2fa/verify":
 		s.codes++
+		if s.expireCodes > 0 {
+			s.expireCodes--
+			clear(s.sessions)
+			http.SetCookie(w, &http.Cookie{Name: "remember_web_test", Value: "", MaxAge: -1, Path: "/"})
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
 		if r.FormValue("_token") != "token" || !totp.Validate(r.FormValue("otp_code"), testOTPSecret) {
 			http.Redirect(w, r, "/checkpoint/2fa/verify", http.StatusFound)
 			return
@@ -138,6 +148,22 @@ func TestTwoFactorAfterSessionExpiry(t *testing.T) {
 	}
 }
 
+// A session expiry while the code is being submitted starts a new password
+// login and tries the code again instead of looking like a rejected code.
+func TestTwoFactorRetriesAfterSessionExpiresDuringCode(t *testing.T) {
+	ctx, site, c, err := twoFactorClient(t, testOTPSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.mu.Lock()
+	site.expireCodes = 1
+	site.mu.Unlock()
+	get(t, ctx, c)
+	if site.logins != 2 || site.codes != 2 {
+		t.Fatalf("got %d logins and %d codes", site.logins, site.codes)
+	}
+}
+
 func TestTwoFactorErrors(t *testing.T) {
 	for _, test := range []struct {
 		secret, want string
@@ -161,8 +187,10 @@ func TestTwoFactorErrors(t *testing.T) {
 }
 
 func TestTwoFactorInvalidKey(t *testing.T) {
-	_, _, _, err := twoFactorClient(t, "not base32!")
-	if err == nil || !strings.Contains(err.Error(), "otp_secret_key") {
-		t.Fatalf("got error %v", err)
+	for _, secret := range []string{"not base32!", "   "} {
+		_, _, _, err := twoFactorClient(t, secret)
+		if err == nil || !strings.Contains(err.Error(), "otp_secret_key") {
+			t.Fatalf("secret %q: got error %v", secret, err)
+		}
 	}
 }
