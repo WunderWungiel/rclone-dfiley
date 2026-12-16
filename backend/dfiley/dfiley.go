@@ -70,6 +70,12 @@ func init() {
 			IsPassword: true,
 			Sensitive:  true,
 		}, {
+			Name: "otp_secret_key",
+			Help: "TOTP secret key of the account, if it has 2FA enabled.\n\n" +
+				"This is the base32 key shown when setting up an authenticator app, not a 6-digit code.",
+			IsPassword: true,
+			Sensitive:  true,
+		}, {
 			Name:     "chunk_size",
 			Help:     "Upload chunk size.\n\nThe web uploader sends 90 MiB chunks; the server may refuse larger ones.",
 			Default:  defaultChunkSize,
@@ -98,12 +104,13 @@ func init() {
 
 // Options defines the configuration for this backend
 type Options struct {
-	Email     string               `config:"email"`
-	Password  string               `config:"password"`
-	ChunkSize fs.SizeSuffix        `config:"chunk_size"`
-	ExactSize bool                 `config:"exact_size"`
-	UserAgent string               `config:"user_agent"`
-	Enc       encoder.MultiEncoder `config:"encoding"`
+	Email        string               `config:"email"`
+	Password     string               `config:"password"`
+	OTPSecretKey string               `config:"otp_secret_key"`
+	ChunkSize    fs.SizeSuffix        `config:"chunk_size"`
+	ExactSize    bool                 `config:"exact_size"`
+	UserAgent    string               `config:"user_agent"`
+	Enc          encoder.MultiEncoder `config:"encoding"`
 }
 
 // Fs represents a dfiley account rooted at a virtual directory.

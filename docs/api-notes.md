@@ -10,6 +10,10 @@ The backend has to speak the same HTTP calls the web UI makes.
   or the `_token` form field.
 - Login: `POST /login` with `_token`, `email`, `password`, `remember`; no captcha seen.
 - Logout: `POST /logout` with `_token`.
+- With 2FA, signed-in pages redirect to `/checkpoint/2fa/verify`. It takes a form
+  `POST` with `_token` and `otp_code` (6 digits), and success redirects to
+  `/user/dashboard`. A new session from the `remember_web_*` cookie alone has to
+  pass it again (tested).
 - Sessions last 2 hours (`filebob_user_session` max-age=7200); `remember=on` adds a
   `remember_web_*` cookie (400 days). Re-login after a real expiry has not been tested.
 

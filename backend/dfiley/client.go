@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pquerna/otp/totp"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/fserrors"
@@ -22,7 +23,10 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-const statusPageExpired = 419
+const (
+	statusPageExpired = 419
+	twoFactorPath     = "/checkpoint/2fa/verify"
+)
 
 var retryStatusCodes = []int{
 	http.StatusRequestTimeout,
@@ -33,7 +37,10 @@ var retryStatusCodes = []int{
 	http.StatusGatewayTimeout,
 }
 
-var errSessionExpired = errors.New("dfiley session expired")
+var (
+	errSessionExpired    = errors.New("dfiley session expired")
+	errTwoFactorRequired = errors.New("dfiley asks for a 2FA code")
+)
 
 // A new session value identifies each successful refresh, even if Laravel
 // returns the same token again.
@@ -48,6 +55,7 @@ type client struct {
 	baseURL      string
 	email        string
 	password     string
+	otpSecret    string // empty without 2FA
 
 	sessionMu sync.RWMutex
 	session   *session
@@ -60,6 +68,17 @@ func newClient(ctx context.Context, opt *Options, baseURL string) (*client, erro
 	password, err := obscure.Reveal(opt.Password)
 	if err != nil {
 		return nil, fmt.Errorf("revealing dfiley password: %w", err)
+	}
+	var otpSecret string
+	if opt.OTPSecretKey != "" {
+		if otpSecret, err = obscure.Reveal(opt.OTPSecretKey); err != nil {
+			return nil, fmt.Errorf("revealing dfiley otp_secret_key: %w", err)
+		}
+		// Keys are often shown in space separated groups.
+		otpSecret = strings.ReplaceAll(otpSecret, " ", "")
+		if _, err := totp.GenerateCode(otpSecret, time.Now()); err != nil {
+			return nil, fmt.Errorf("invalid dfiley otp_secret_key: %w", err)
+		}
 	}
 	ctx, config := fs.AddConfig(ctx)
 	config.UserAgent = opt.UserAgent
@@ -88,6 +107,7 @@ func newClient(ctx context.Context, opt *Options, baseURL string) (*client, erro
 		baseURL:      strings.TrimRight(baseURL, "/"),
 		email:        opt.Email,
 		password:     password,
+		otpSecret:    otpSecret,
 	}, nil
 }
 
@@ -156,10 +176,16 @@ func (c *client) ensureSession(ctx context.Context, rejected *session) error {
 		c.session = &session{token: token}
 		return nil
 	}
-	if !errors.Is(err, errSessionExpired) {
+	if errors.Is(err, errSessionExpired) {
+		token, err = c.login(ctx)
+	} else if !errors.Is(err, errTwoFactorRequired) {
 		return fmt.Errorf("loading dfiley CSRF token: %w", err)
 	}
-	if token, err = c.login(ctx); err != nil {
+	// The remember cookie or the password may only get us to the code page.
+	if errors.Is(err, errTwoFactorRequired) {
+		token, err = c.verifyTwoFactor(ctx)
+	}
+	if err != nil {
 		return fmt.Errorf("dfiley login failed: %w", err)
 	}
 	c.session = &session{token: token}
@@ -183,7 +209,7 @@ func (c *client) login(ctx context.Context) (string, error) {
 		return "", err
 	}
 	_ = res.Body.Close()
-	if redirectsToLogin(res) {
+	if redirectsTo(res, "/login") {
 		return "", errors.New("credentials were rejected")
 	}
 	// A successful login rotates the token. The protected page also verifies
@@ -191,11 +217,42 @@ func (c *client) login(ctx context.Context) (string, error) {
 	return c.loadToken(ctx, "/user/files")
 }
 
+// verifyTwoFactor submits a TOTP code for a session that is signed in but
+// waiting at the code page.
+func (c *client) verifyTwoFactor(ctx context.Context) (string, error) {
+	if c.otpSecret == "" {
+		return "", errors.New("the account has 2FA enabled: set otp_secret_key")
+	}
+	token, err := c.loadToken(ctx, twoFactorPath)
+	if err != nil {
+		return "", err
+	}
+	code, err := totp.GenerateCode(c.otpSecret, time.Now())
+	if err != nil {
+		return "", err
+	}
+	form := url.Values{"_token": {token}, "otp_code": {code}}
+	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	res, err := c.send(ctx, http.MethodPost, twoFactorPath, headers, []byte(form.Encode()), false)
+	if err != nil {
+		return "", err
+	}
+	_ = res.Body.Close()
+	token, err = c.loadToken(ctx, "/user/files")
+	if errors.Is(err, errTwoFactorRequired) {
+		return "", errors.New("dfiley rejected the 2FA code: check otp_secret_key and your computer's clock")
+	}
+	return token, err
+}
+
 func (c *client) loadToken(ctx context.Context, path string) (string, error) {
 	res, err := c.send(ctx, http.MethodGet, path, nil, nil, false)
 	if sessionRejected(res) {
 		if err == nil {
 			_ = res.Body.Close()
+		}
+		if redirectsTo(res, twoFactorPath) {
+			return "", errTwoFactorRequired
 		}
 		return "", errSessionExpired
 	}
@@ -242,18 +299,19 @@ func readCSRFToken(r io.Reader) (string, error) {
 	}
 }
 
-func redirectsToLogin(res *http.Response) bool {
+func redirectsTo(res *http.Response, path string) bool {
 	if res.StatusCode < 300 || res.StatusCode >= 400 {
 		return false
 	}
 	location, err := res.Location()
 	return err == nil && location.Scheme == res.Request.URL.Scheme &&
-		location.Host == res.Request.URL.Host && location.Path == "/login"
+		location.Host == res.Request.URL.Host && location.Path == path
 }
 
 func sessionRejected(res *http.Response) bool {
 	return res != nil && (res.StatusCode == statusPageExpired ||
-		res.StatusCode == http.StatusUnauthorized || redirectsToLogin(res))
+		res.StatusCode == http.StatusUnauthorized || redirectsTo(res, "/login") ||
+		redirectsTo(res, twoFactorPath))
 }
 
 // fileForm submits a form under /user/files and checks the expected redirect.

@@ -39,6 +39,8 @@ rclone config
 
 Choose `n` (new remote), give it a name, pick type `dfiley`, then enter the
 **email** and password of your account. The password is stored obscured.
+If the account has 2FA enabled, also enter its TOTP secret key (see
+[Two-factor authentication](#two-factor-authentication)).
 Answer yes to the advanced options and set `exact_size` to `true`.
 
 ```console
@@ -138,6 +140,20 @@ real expiry hasn't been tested against the live site.
 `--dump` output is switched off for this backend, as it would contain your
 password and session.
 
+### Two-factor authentication
+
+Set `otp_secret_key` to the base32 key dfiley shows when you set up an
+authenticator app (in a QR code, it is the `secret=` part). If you didn't
+keep it, turn 2FA off and on again on the website. rclone then generates the
+codes itself, so unattended runs keep working. Spaces and lower case are
+accepted.
+
+The key is stored obscured, which is **not encryption**: anyone who reads
+your `rclone.conf` has both your password and your second factor. Consider
+[encrypting the config file](https://rclone.org/docs/#configuration-encryption).
+
+If the code is rejected, check that your computer's clock is right.
+
 ## Using with restic and Backrest
 
 [restic](https://restic.net) can keep its repository on dfiley through
@@ -209,6 +225,21 @@ Properties:
 - Env Var:     RCLONE_DFILEY_PASSWORD
 - Type:        string
 - Required:    true
+
+#### --dfiley-otp-secret-key
+
+TOTP secret key of the account, if it has 2FA enabled.
+
+This is the base32 key shown when setting up an authenticator app, not a 6-digit code.
+
+**NB** Input to this must be obscured - see [rclone obscure](/commands/rclone_obscure/).
+
+Properties:
+
+- Config:      otp_secret_key
+- Env Var:     RCLONE_DFILEY_OTP_SECRET_KEY
+- Type:        string
+- Required:    false
 
 ### Advanced options
 
