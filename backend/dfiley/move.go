@@ -42,6 +42,12 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	if err != nil {
 		return nil, err
 	}
+	moved := &Object{fs: f, remote: remote, id: o.id, size: o.size}
+	if !o.fs.opt.ExactSize {
+		if err := moved.fetchSize(ctx); err != nil {
+			return nil, err
+		}
+	}
 
 	unlock := f.lockPublication()
 	defer unlock()
@@ -53,7 +59,6 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	if err := checkFileAncestors(dirs, fullPath); err != nil {
 		return nil, err
 	}
-	moved := &Object{fs: f, remote: remote, id: o.id, size: o.size}
 	if file := findFile(dirs, fullPath); file != nil {
 		if file.id == o.id {
 			return moved, nil

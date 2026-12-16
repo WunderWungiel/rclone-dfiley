@@ -4,7 +4,7 @@
 // app's own endpoints (see docs/api-notes.md). Paths are stored in the
 // file name, which the site keeps as-is, slashes included. Names are
 // otherwise the original ones. Listings only show rounded sizes, so exact
-// sizes are to be fetched with a ranged GET and cached by file ID, as the
+// sizes are fetched with a ranged GET and cached by file ID, as the
 // chomikuj backend does. Modification times are not supported.
 package dfiley
 
@@ -67,6 +67,11 @@ func init() {
 			Default:  defaultChunkSize,
 			Advanced: true,
 		}, {
+			Name:     "exact_size",
+			Help:     "Fetch exact file sizes and cache them between runs. Disable to use the rounded sizes from the listing.",
+			Default:  true,
+			Advanced: true,
+		}, {
 			Name:     "user_agent",
 			Help:     "User-Agent sent to dfiley.com.",
 			Default:  defaultUserAgent,
@@ -88,17 +93,19 @@ type Options struct {
 	Email     string               `config:"email"`
 	Password  string               `config:"password"`
 	ChunkSize fs.SizeSuffix        `config:"chunk_size"`
+	ExactSize bool                 `config:"exact_size"`
 	UserAgent string               `config:"user_agent"`
 	Enc       encoder.MultiEncoder `config:"encoding"`
 }
 
 // Fs represents a dfiley account rooted at a virtual directory.
 type Fs struct {
-	name     string
-	root     string
-	opt      Options
-	client   *client
-	features *fs.Features
+	name      string
+	root      string
+	opt       Options
+	client    *client
+	features  *fs.Features
+	sizeCache *sizeCache
 
 	listMu         sync.Mutex
 	dirs           map[string]*directory
@@ -162,17 +169,18 @@ func newFs(ctx context.Context, name, root string, opt *Options, baseURL string)
 		return nil, err
 	}
 	if f.root != "" {
-		dirs, err := f.listDirectories(ctx)
-		if err != nil {
-			return nil, err
+		dirs, listErr := f.listDirectories(ctx)
+		if listErr != nil {
+			return nil, listErr
 		}
 		if dirs[f.root] == nil && findFile(dirs, f.root) != nil {
 			parent, _ := path.Split(f.root)
 			f.root = strings.TrimSuffix(parent, "/")
-			return f, fs.ErrorIsFile
+			err = fs.ErrorIsFile
 		}
 	}
-	return f, nil
+	f.openSizeCache(ctx)
+	return f, err
 }
 
 func (f *Fs) Name() string             { return f.name }
@@ -211,6 +219,7 @@ var (
 	_ fs.DirMover        = (*Fs)(nil)
 	_ fs.Purger          = (*Fs)(nil)
 	_ fs.Abouter         = (*Fs)(nil)
+	_ fs.Shutdowner      = (*Fs)(nil)
 	_ fs.Object          = (*Object)(nil)
 	_ fs.IDer            = (*Object)(nil)
 )

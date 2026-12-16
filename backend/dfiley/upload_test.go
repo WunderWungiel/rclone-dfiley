@@ -13,12 +13,14 @@ import (
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/lib/encoder"
+	"github.com/rclone/rclone/lib/kv"
 )
 
 func TestPutChunkedOverwrite(t *testing.T) {
 	const oldID = "aaaaaaaaaaaaaaa"
 	const newID = "bbbbbbbbbbbbbbb"
 	const fullPath = "root/sub/世界"
+	uploadResponse := readSizeFixture(t, "upload-success.json")
 	var mu sync.Mutex
 	var uploadID, multipartName string
 	var firstAttempts int
@@ -69,7 +71,7 @@ func TestPutChunkedOverwrite(t *testing.T) {
 					t.Errorf("invalid second chunk %q after %d attempts at the first", data, firstAttempts)
 				}
 				files[newID] = multipartName
-				fmt.Fprint(w, `{"type":"success","download_id":"download_bbbbbbbbbbbbbbb","download_link":"https://dfiley.com/bbbbbbbbbbbbbbb/file","preview_id":null,"preview_link":null}`)
+				_, _ = w.Write(uploadResponse)
 			default:
 				t.Error("unexpected chunk index")
 			}
@@ -97,6 +99,16 @@ func TestPutChunkedOverwrite(t *testing.T) {
 	if err != nil || old.(fs.IDer).ID() != oldID {
 		t.Fatalf("initial lookup returned %v, %v", old, err)
 	}
+	if kv.Supported() {
+		setTestSizeCacheDir(t)
+		f.opt.ExactSize = true
+		f.openSizeCache(ctx)
+		t.Cleanup(func() {
+			if err := f.Shutdown(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	src := object.NewStaticObjectInfo("sub/世界", old.ModTime(ctx), 5, true, nil, f)
 	got, err := f.Put(ctx, strings.NewReader("abcde"), src)
 	if err != nil {
@@ -108,6 +120,9 @@ func TestPutChunkedOverwrite(t *testing.T) {
 	got, err = f.NewObject(ctx, src.Remote())
 	if err != nil || got.(fs.IDer).ID() != newID {
 		t.Fatalf("lookup after Put returned %v, %v", got, err)
+	}
+	if f.opt.ExactSize && got.Size() != 5 {
+		t.Fatalf("lookup after Put has size %d, want 5", got.Size())
 	}
 }
 

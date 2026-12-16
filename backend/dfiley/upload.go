@@ -61,6 +61,12 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 		return nil, err
 	}
 
+	published := false
+	defer func() {
+		if published {
+			f.sizeCache.put(ctx, id, size)
+		}
+	}()
 	// Only publication needs serialization. Chunk transfers can run concurrently.
 	unlock := f.lockPublication()
 	defer unlock()
@@ -77,7 +83,6 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 			return nil, finalErr
 		}
 	}
-	published := false
 	defer func() {
 		if !published {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

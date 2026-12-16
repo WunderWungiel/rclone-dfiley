@@ -49,8 +49,17 @@ func (f *Fs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
 	for _, child := range listing.children {
 		entries = append(entries, fs.NewDir(path.Join(dir, child), time.Time{}))
 	}
+	objects := make([]*Object, 0, len(listing.files))
 	for _, file := range listing.files {
-		entries = append(entries, f.object(path.Join(dir, file.name), file))
+		objects = append(objects, f.object(path.Join(dir, file.name), file))
+	}
+	if err := f.fetchSizes(ctx, objects); err != nil {
+		return nil, err
+	}
+	for _, o := range objects {
+		if o != nil {
+			entries = append(entries, o)
+		}
 	}
 	return entries, nil
 }
@@ -63,7 +72,11 @@ func (f *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
 	}
 	fullPath := path.Join(f.root, remote)
 	if file := findFile(dirs, fullPath); file != nil {
-		return f.object(remote, *file), nil
+		o := f.object(remote, *file)
+		if err := o.fetchSize(ctx); err != nil {
+			return nil, err
+		}
+		return o, nil
 	}
 	if dirs[fullPath] != nil {
 		return nil, fs.ErrorIsDir

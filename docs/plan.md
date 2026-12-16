@@ -32,7 +32,8 @@
    Refuse paths over 255 characters (the server silently cuts them).
 8. DONE. Server-side Move via /user/files/<ID>/update. DirMove renames every file under the prefix.
 9. DONE. Remove, Purge (delete/all), About (free bytes from getUploadConfig); empty dirs not persisted.
-10. Size cache + exact_size; unit tests on recorded HTML/JSON fixtures.
+10. DONE. Exact sizes by default from a one-byte ranged GET, persisted by account and file ID.
+    Disable `exact_size` to use the rounded listing sizes. Unit tests replay sanitized HTML and JSON captures.
 11. rclone integration suite, then restic trial (scripts/restic-trial.sh, docs/restic-trial.md).
 12. README.md and docs/dfiley.md modelled on the chomikuj docs.
 

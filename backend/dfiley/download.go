@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/fserrors"
@@ -26,28 +27,36 @@ func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 }
 
 func (c *client) download(ctx context.Context, id string, headers http.Header) (*http.Response, error) {
-	link, err := c.createDownload(ctx, id)
+	location, err := c.downloadURL(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("creating dfiley download: %w", err)
-	}
-	res, err := c.downloadGet(ctx, link, nil, http.StatusFound)
-	if err != nil {
-		return nil, fmt.Errorf("resolving dfiley download link: %w", err)
-	}
-	location, err := res.Location()
-	_ = res.Body.Close()
-	if err != nil {
-		return nil, errors.New("dfiley download redirect has no valid location")
+		return nil, err
 	}
 	wantStatus := http.StatusOK
 	if headers.Get("Range") != "" {
 		wantStatus = http.StatusPartialContent
 	}
-	res, err = c.downloadGet(ctx, location.String(), headers, wantStatus)
+	res, err := c.downloadGet(ctx, location, headers, wantStatus)
 	if err != nil {
 		return nil, fmt.Errorf("reading dfiley storage: %w", err)
 	}
 	return res, nil
+}
+
+func (c *client) downloadURL(ctx context.Context, id string) (string, error) {
+	link, err := c.createDownload(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("creating dfiley download: %w", err)
+	}
+	res, err := c.downloadGet(ctx, link, nil, http.StatusFound)
+	if err != nil {
+		return "", fmt.Errorf("resolving dfiley download link: %w", err)
+	}
+	location, err := res.Location()
+	_ = res.Body.Close()
+	if err != nil {
+		return "", errors.New("dfiley download redirect has no valid location")
+	}
+	return location.String(), nil
 }
 
 func (c *client) createDownload(ctx context.Context, id string) (string, error) {
@@ -80,7 +89,7 @@ func (c *client) createDownload(ctx context.Context, id string) (string, error) 
 }
 
 // Handling the redirect explicitly keeps the download link out of Referer headers.
-func (c *client) downloadGet(ctx context.Context, link string, headers http.Header, wantStatus int) (*http.Response, error) {
+func (c *client) downloadGet(ctx context.Context, link string, headers http.Header, wantStatus ...int) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil || req.URL.Host == "" || req.URL.User != nil ||
 		(req.URL.Scheme != "https" && req.URL.Scheme != "http") {
@@ -104,9 +113,9 @@ func (c *client) downloadGet(ctx context.Context, link string, headers http.Head
 			}
 			return ctx.Err() == nil && fserrors.ShouldRetry(err), err
 		}
-		if res.StatusCode != wantStatus {
+		if !slices.Contains(wantStatus, res.StatusCode) {
 			_ = res.Body.Close()
-			return fserrors.ShouldRetryHTTP(res, retryStatusCodes), fmt.Errorf("HTTP %d, expected %d", res.StatusCode, wantStatus)
+			return fserrors.ShouldRetryHTTP(res, retryStatusCodes), fmt.Errorf("unexpected HTTP status %d", res.StatusCode)
 		}
 		return false, nil
 	})

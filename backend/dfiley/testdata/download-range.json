@@ -1,0 +1,10 @@
+{
+  "status": 206,
+  "headers": {
+    "Content-Length": "1",
+    "Content-Range": "bytes 0-0/99614720",
+    "Content-Type": "application/octet-stream",
+    "Accept-Ranges": "bytes"
+  },
+  "body": "\u0000"
+}
