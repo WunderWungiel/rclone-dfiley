@@ -10,11 +10,17 @@ package dfiley
 
 import (
 	"context"
-	"errors"
+	"io"
+	"path"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configmap"
+	"github.com/rclone/rclone/fs/config/configstruct"
+	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/lib/encoder"
 )
 
@@ -75,7 +81,105 @@ type Options struct {
 	Enc       encoder.MultiEncoder `config:"encoding"`
 }
 
-// NewFs constructs an Fs from the path, container:path
-func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error) {
-	return nil, errors.New("dfiley: not implemented yet")
+// Fs represents a dfiley account rooted at a virtual directory.
+type Fs struct {
+	name     string
+	root     string
+	opt      Options
+	client   *client
+	features *fs.Features
+
+	listMu    sync.Mutex
+	dirs      map[string]*directory
+	expiresAt time.Time
 }
+
+// NewFs constructs an Fs for the configured account and root path.
+func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error) {
+	opt := new(Options)
+	if err := configstruct.Set(m, opt); err != nil {
+		return nil, err
+	}
+	f, err := newFs(ctx, name, root, opt, rootURL)
+	if f == nil {
+		return nil, err
+	}
+	return f, err
+}
+
+func newFs(ctx context.Context, name, root string, opt *Options, baseURL string) (*Fs, error) {
+	c, err := newClient(ctx, opt, baseURL)
+	if err != nil {
+		return nil, err
+	}
+	f := &Fs{name: name, root: strings.Trim(root, "/"), opt: *opt, client: c}
+	f.features = (&fs.Features{DuplicateFiles: true}).Fill(ctx, f)
+	if err := c.ensureSession(ctx, nil); err != nil {
+		return nil, err
+	}
+	if f.root != "" {
+		dirs, err := f.listDirectories(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if dirs[f.root] == nil && findFile(dirs, f.root) != nil {
+			parent, _ := path.Split(f.root)
+			f.root = strings.TrimSuffix(parent, "/")
+			return f, fs.ErrorIsFile
+		}
+	}
+	return f, nil
+}
+
+func (f *Fs) Name() string             { return f.name }
+func (f *Fs) Root() string             { return f.root }
+func (f *Fs) String() string           { return "dfiley:" + f.root }
+func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
+func (f *Fs) Hashes() hash.Set         { return hash.Set(hash.None) }
+func (f *Fs) Features() *fs.Features   { return f.features }
+
+func (f *Fs) Put(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) (fs.Object, error) {
+	return nil, fs.ErrorNotImplemented
+}
+
+func (f *Fs) Mkdir(context.Context, string) error { return fs.ErrorNotImplemented }
+func (f *Fs) Rmdir(context.Context, string) error { return fs.ErrorNotImplemented }
+
+// Object is a file in the dfiley account.
+type Object struct {
+	fs     *Fs
+	remote string
+	id     string
+	size   int64
+}
+
+func (o *Object) Fs() fs.Info                       { return o.fs }
+func (o *Object) Remote() string                    { return o.remote }
+func (o *Object) String() string                    { return o.remote }
+func (o *Object) ID() string                        { return o.id }
+func (o *Object) Size() int64                       { return o.size }
+func (o *Object) ModTime(context.Context) time.Time { return time.Time{} }
+func (o *Object) Storable() bool                    { return true }
+
+func (o *Object) Hash(context.Context, hash.Type) (string, error) {
+	return "", hash.ErrUnsupported
+}
+
+func (o *Object) SetModTime(context.Context, time.Time) error { return fs.ErrorCantSetModTime }
+
+func (o *Object) Open(context.Context, ...fs.OpenOption) (io.ReadCloser, error) {
+	return nil, fs.ErrorNotImplemented
+}
+
+func (o *Object) Update(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) error {
+	return fs.ErrorNotImplemented
+}
+
+func (o *Object) Remove(context.Context) error { return fs.ErrorNotImplemented }
+
+var (
+	_ fs.Fs              = (*Fs)(nil)
+	_ fs.DirCacheFlusher = (*Fs)(nil)
+	_ fs.Object          = (*Object)(nil)
+	_ fs.IDer            = (*Object)(nil)
+)
