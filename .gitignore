@@ -1,0 +1,6 @@
+.superpowers/
+/rclone
+/testdata-raw/
+integration.log
+/rclone-dfiley
+/info.json

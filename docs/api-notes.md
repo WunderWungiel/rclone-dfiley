@@ -1,0 +1,64 @@
+# dfiley.com web API notes (recon, 2026-12-16)
+
+No public API. The site is a Laravel file-sharing script (session cookie named
+`filebob_user_session`, so most likely Vironeer's "FileBob"), using jQuery and Dropzone.
+The backend has to speak the same HTTP calls the web UI makes.
+
+## Auth
+- Laravel session cookie (`filebob_user_session`) + `XSRF-TOKEN` cookie.
+- CSRF token from `<meta name="csrf-token">`, sent as the `X-CSRF-TOKEN` header (AJAX)
+  or the `_token` form field.
+- Login: `POST /login` with `_token`, `email`, `password`, `remember`; no captcha seen.
+- Logout: `POST /logout` with `_token`.
+
+## Account limits (`getUploadConfig` JS object on the home page, logged in)
+- `clientReminingSpace`: 2097152000000 bytes (sidebar: "51 B / 1.91 TB"). Parse for About().
+- `maxFileSize`: 6421479424 (5.98 GiB). Larger files need rclone's `chunker` wrapper.
+- `chunkSize`: 94371840 (90 MiB), `forceChunking: true` (every upload is chunked).
+- `maxUploadFiles`: 10 per batch; no blocked file types.
+
+## Upload: `POST /upload` (multipart), headers `X-CSRF-TOKEN`, `X-Requested-With: XMLHttpRequest`, `Accept: application/json`
+Fields, in the order Dropzone sends them:
+```
+dzuuid=<uuid v4, same for all chunks>  dzchunkindex=0..n-1
+dztotalfilesize=<bytes>  dzchunksize=94371840  dztotalchunkcount=n
+dzchunkbyteoffset=<offset>  size=<bytes>  password=  upload_auto_delete=0
+file=<chunk bytes, filename = original name>
+```
+- `upload_auto_delete`: 0 = never (we must always send 0). 4 = 1 hour (used for the probe).
+- Last chunk response: `{"type":"success","download_id":"download_<ID>","download_link":"https://dfiley.com/<ID>/file","preview_id":null,"preview_link":null}`.
+  File ID = 15 chars, e.g. `FzDu7xsg1eqTGiv`.
+- The first attempt failed with ERR_CONNECTION_CLOSED, and Dropzone's retry succeeded:
+  chunk retries are required.
+
+## List: `GET /user/files` (HTML only, `?search=` filter)
+- Card per file: `input#<ID>`, `.filemanager-file-title` = name, then a size like "51 B"
+  (human-readable only!) and a date like "Dec 16, 2026 11:16 PM" (to the minute).
+- `data-share` JSON on the Share link: filename, download_link, preview_link.
+- Pagination: not seen with 1 file (probably Laravel `?page=N`), still to confirm.
+
+## Rename / edit: `POST /user/files/<ID>/update` (form)
+- `_token`, `filename`, `access_status` (1 public / 0 private), `password` (empty = none).
+- **Slashes are accepted**: `dir1/sub/probe.txt` was stored and listed as-is. The list is
+  flat, so folders can be faked as name prefixes, and a rename is one call.
+
+## Delete
+- One file: `POST /user/files/<ID>/delete` with `_token`, `_method=DELETE`.
+- Many: `POST /user/files/delete/all` with `_token`, `ids` (format to confirm).
+
+## Download
+1. `POST /<ID>/download/create` (CSRF header), no wait needed despite the 5 s page countdown.
+   It returns `{"type":"success","download_link":"https://dfiley.com/download/<ID>/<13-char token>/<filename>"}`.
+2. That link works **without cookies**: 302 to a presigned Cloudflare R2 URL.
+3. R2 supports Range: `206`, `Content-Range: bytes 5-14/51`, `Accept-Ranges: bytes`.
+   `ETag` = MD5 of the content (checked on a small file; may be `md5-N` for multipart objects).
+   `Content-Length` gives the exact size.
+
+## Exact sizes and modtimes
+The list gives neither. Sizes: download/create + 1-byte ranged GET, cached by file ID
+(as in the chomikuj backend). Modtimes: not supported. Names stay original.
+
+## Open items
+- Session lifetime and re-login.
+- Pagination of `/user/files`, page size.
+- Large (multi-chunk) upload behaviour, `delete/all` `ids` format.
