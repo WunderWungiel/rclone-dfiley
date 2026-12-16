@@ -164,8 +164,8 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 			}
 			data, err := io.ReadAll(part)
 			_ = part.Close()
-			if len(data) != 0 || err != nil || r.FormValue("dztotalchunkcount") != "1" || r.FormValue("dztotalfilesize") != "0" {
-				t.Error("empty upload must send a single empty chunk")
+			if string(data) != "x" || err != nil || r.FormValue("dztotalchunkcount") != "1" || r.FormValue("dztotalfilesize") != "1" {
+				t.Error("one-byte upload must send a single one-byte chunk")
 			}
 			tempName = header.Filename
 			fmt.Fprint(w, `{"type":"success","download_id":"download_bbbbbbbbbbbbbbb","download_link":"https://dfiley.com/bbbbbbbbbbbbbbb/file","preview_id":null,"preview_link":null}`)
@@ -189,8 +189,8 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := object.NewStaticObjectInfo("different-source-name", time.Time{}, 0, true, nil, f)
-	if err := o.Update(ctx, strings.NewReader(""), src); err == nil || !strings.Contains(err.Error(), "did not store") {
+	src := object.NewStaticObjectInfo("different-source-name", time.Time{}, 1, true, nil, f)
+	if err := o.Update(ctx, strings.NewReader("x"), src); err == nil || !strings.Contains(err.Error(), "did not store") {
 		t.Fatalf("Update returned %v", err)
 	}
 	if o.(fs.IDer).ID() != oldID {

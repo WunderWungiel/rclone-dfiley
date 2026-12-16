@@ -258,7 +258,10 @@ func sessionRejected(res *http.Response) bool {
 
 // fileForm submits a form under /user/files and checks the expected redirect.
 func (c *client) fileForm(ctx context.Context, endpoint string, form url.Values) error {
-	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	headers := http.Header{
+		"Content-Type": {"application/x-www-form-urlencoded"},
+		"Referer":      {c.baseURL + "/user/files"},
+	}
 	res, err := c.call(ctx, http.MethodPost, "/user/files/"+endpoint, headers, []byte(form.Encode()), false)
 	if err != nil {
 		if res != nil && res.StatusCode == http.StatusNotFound {

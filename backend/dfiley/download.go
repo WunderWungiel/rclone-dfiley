@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/fserrors"
@@ -35,7 +37,7 @@ func (c *client) download(ctx context.Context, id string, headers http.Header) (
 	if headers.Get("Range") != "" {
 		wantStatus = http.StatusPartialContent
 	}
-	res, err := c.downloadGet(ctx, location, headers, wantStatus)
+	res, err := c.downloadGet(ctx, location, headers, false, wantStatus)
 	if err != nil {
 		return nil, fmt.Errorf("reading dfiley storage: %w", err)
 	}
@@ -47,7 +49,7 @@ func (c *client) downloadURL(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("creating dfiley download: %w", err)
 	}
-	res, err := c.downloadGet(ctx, link, nil, http.StatusFound)
+	res, err := c.downloadGet(ctx, link, nil, true, http.StatusFound)
 	if err != nil {
 		return "", fmt.Errorf("resolving dfiley download link: %w", err)
 	}
@@ -85,11 +87,23 @@ func (c *client) createDownload(ctx context.Context, id string) (string, error) 
 	if result.Type != "success" || result.Link == "" {
 		return "", errors.New("download response did not contain a link")
 	}
-	return result.Link, nil
+	link, err := url.Parse(result.Link)
+	if err != nil {
+		return "", errors.New("invalid dfiley download link")
+	}
+	// The route accepts one filename segment even when create returns the
+	// entire virtual path. The file ID and token still select the object.
+	parts := strings.SplitN(link.Path, "/", 5)
+	if len(parts) == 5 && parts[1] == "download" && parts[2] == id && strings.Contains(parts[4], "/") {
+		parts[4] = path.Base(parts[4])
+		link.Path = strings.Join(parts, "/")
+		link.RawPath = ""
+	}
+	return link.String(), nil
 }
 
 // Handling the redirect explicitly keeps the download link out of Referer headers.
-func (c *client) downloadGet(ctx context.Context, link string, headers http.Header, wantStatus ...int) (*http.Response, error) {
+func (c *client) downloadGet(ctx context.Context, link string, headers http.Header, useSession bool, wantStatus ...int) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil || req.URL.Host == "" || req.URL.User != nil ||
 		(req.URL.Scheme != "https" && req.URL.Scheme != "http") {
@@ -98,13 +112,21 @@ func (c *client) downloadGet(ctx context.Context, link string, headers http.Head
 	if headers != nil {
 		req.Header = headers.Clone()
 	}
+	httpClient := c.downloadHTTP
+	// Private links require the logged-in session at the dfiley redirect.
+	// The storage request always uses the client without cookies.
+	if useSession && req.URL.Scheme+"://"+req.URL.Host == c.baseURL {
+		c.sessionMu.RLock()
+		defer c.sessionMu.RUnlock()
+		httpClient = c.http
+	}
 	var res *http.Response
 	err = c.pacer.Call(func() (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		var err error
-		res, err = c.downloadHTTP.Do(req.Clone(ctx))
+		res, err = httpClient.Do(req.Clone(ctx))
 		if err != nil {
 			// http.Client errors include the temporary signed URL.
 			var requestErr *url.Error

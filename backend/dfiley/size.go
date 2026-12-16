@@ -67,7 +67,7 @@ func (c *client) probeSize(ctx context.Context, id string) (int64, error) {
 		return 0, err
 	}
 	headers := http.Header{"Range": {"bytes=0-0"}, "Accept-Encoding": {"identity"}}
-	res, err := c.downloadGet(ctx, link, headers,
+	res, err := c.downloadGet(ctx, link, headers, false,
 		http.StatusPartialContent, http.StatusOK, http.StatusRequestedRangeNotSatisfiable)
 	if err != nil {
 		return 0, err

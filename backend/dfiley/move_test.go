@@ -44,6 +44,10 @@ func TestServerSideMove(t *testing.T) {
 		case action == "edit" && r.Method == http.MethodGet:
 			fmt.Fprintf(w, `<form method="post" action="/user/files/%s/update"><select name="access_status"><option value="0">Private</option><option value="1" selected>Public</option></select><input name="password" value="file password"></form>`, id)
 		case action == "update" && r.Method == http.MethodPost:
+			if !strings.HasSuffix(r.Referer(), "/user/files") {
+				http.Redirect(w, r, "/user/files/"+id+"/edit", http.StatusFound)
+				return
+			}
 			if r.FormValue("access_status") != "1" || r.FormValue("password") != "file password" {
 				t.Error("rename must preserve the edit form's access settings")
 			}

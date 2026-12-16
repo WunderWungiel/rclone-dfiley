@@ -34,7 +34,8 @@
 9. DONE. Remove, Purge (delete/all), About (free bytes from getUploadConfig); empty dirs not persisted.
 10. DONE. `exact_size` opts in to a one-byte ranged GET for exact sizes, persisted by account and file ID.
     Unit tests replay sanitized HTML and JSON captures.
-11. rclone integration suite, then restic trial (scripts/restic-trial.sh, docs/restic-trial.md).
+11. DONE. Live rclone integration suite and 32 MiB restic trial. See
+    [commands and results](restic-trial.md).
 12. README.md and docs/dfiley.md modelled on the chomikuj docs.
 
 ## Watch out

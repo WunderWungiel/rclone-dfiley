@@ -30,6 +30,7 @@ file=<chunk bytes, filename = original name>
   File ID = 15 chars, e.g. `FzDu7xsg1eqTGiv`.
 - The first attempt failed with ERR_CONNECTION_CLOSED, and Dropzone's retry succeeded:
   chunk retries are required.
+- The live integration suite confirmed that the server rejects zero-byte uploads.
 
 ## List: `GET /user/files` (HTML only, `?search=` filter)
 - Card per file: `input#<ID>`, `.filemanager-file-title` = name, then a size like "51 B"
@@ -49,7 +50,11 @@ file=<chunk bytes, filename = original name>
 ## Download
 1. `POST /<ID>/download/create` (CSRF header), no wait needed despite the 5 s page countdown.
    It returns `{"type":"success","download_link":"https://dfiley.com/download/<ID>/<13-char token>/<filename>"}`.
-2. That link works **without cookies**: 302 to a presigned Cloudflare R2 URL.
+2. The link redirects to a presigned Cloudflare R2 URL. Private files require
+   the logged-in session for this first GET. For names containing virtual
+   folders, use the basename in the last URL segment and keep the file ID
+   and token. The live test returned HTTP 404 when that segment contained
+   the full path.
 3. R2 supports Range: `206`, `Content-Range: bytes 5-14/51`, `Accept-Ranges: bytes`.
    `ETag` = MD5 of the content (checked on a small file; may be `md5-N` for multipart objects).
    `Content-Length` gives the exact size.
@@ -68,6 +73,8 @@ The list gives neither. Sizes: download/create + 1-byte ranged GET, cached by fi
   Only leading and trailing spaces are trimmed (other whitespace at the ends: not tested).
 - Rename answers 302 to /user/files. Longer names are silently cut to 255 characters (not bytes),
   and that limit covers the whole path.
+- Form submissions use a `Referer` pointing to `/user/files`. The live Move
+  and DirMove checks received an unexpected 302 without that header.
 - List: 20 files per page, `?page=N`, an empty page past the end. No `data-share` for these files:
   read the checkbox `id` and the following `.filemanager-file-title`.
 - `delete/all`: `ids=a,b` works. `ids[]=` gives HTTP 500; a JSON array gives 302 but deletes nothing,

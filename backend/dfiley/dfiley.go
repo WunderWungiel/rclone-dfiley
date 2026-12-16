@@ -45,7 +45,7 @@ func init() {
 			Name:             "Dfiley",
 			Tier:             "Tier 4",
 			Maintainers:      "Third party",
-			IntegrationTests: "Not run",
+			IntegrationTests: "Passing",
 			Adoption:         "Experimental",
 			Features:         []string{"DirMove", "DuplicateFiles", "Move", "Purge"},
 			Precision:        int64(fs.ModTimeNotSupported),
@@ -198,12 +198,19 @@ type Object struct {
 	size   int64
 }
 
-func (o *Object) Fs() fs.Info                       { return o.fs }
-func (o *Object) Remote() string                    { return o.remote }
-func (o *Object) String() string                    { return o.remote }
-func (o *Object) ID() string                        { return o.id }
-func (o *Object) Size() int64                       { return o.size }
-func (o *Object) ModTime(context.Context) time.Time { return time.Time{} }
+func (o *Object) Fs() fs.Info    { return o.fs }
+func (o *Object) Remote() string { return o.remote }
+func (o *Object) String() string {
+	if o == nil {
+		return "<nil>"
+	}
+	return o.remote
+}
+func (o *Object) ID() string  { return o.id }
+func (o *Object) Size() int64 { return o.size }
+
+// ModTime returns the Unix epoch because dfiley does not store source timestamps.
+func (o *Object) ModTime(context.Context) time.Time { return time.Unix(0, 0).UTC() }
 func (o *Object) Storable() bool                    { return true }
 
 func (o *Object) Hash(context.Context, hash.Type) (string, error) {

@@ -45,14 +45,14 @@ func TestOpenDownload(t *testing.T) {
 				t.Error("download creation did not use the authenticated AJAX request")
 			}
 			n := creates.Add(1)
-			link := fmt.Sprintf("http://%s/download/%d/a.bin", r.Host, n)
+			link := fmt.Sprintf("http://%s/download/aaaaaaaaaaaaaaa/%d/virtual/dir/a.bin", r.Host, n)
 			fmt.Fprintf(w, `{"type":"success","download_link":%q}`, link)
 		default:
-			if r.URL.Path != fmt.Sprintf("/download/%d/a.bin", creates.Load()) {
-				t.Error("download request did not use the fresh link")
-			}
-			if r.Method != http.MethodGet || r.Header.Get("Cookie") != "" || r.Header.Get("X-CSRF-TOKEN") != "" {
-				t.Error("download redirect request was not an anonymous GET")
+			cookie, err := r.Cookie("filebob_user_session")
+			if r.URL.Path != fmt.Sprintf("/download/aaaaaaaaaaaaaaa/%d/a.bin", creates.Load()) ||
+				r.Method != http.MethodGet || err != nil || cookie.Value != "test-session" || r.Header.Get("X-CSRF-TOKEN") != "" {
+				http.NotFound(w, r)
+				return
 			}
 			http.Redirect(w, r, store.URL+"/object?signature=test%2Bvalue", http.StatusFound)
 		}

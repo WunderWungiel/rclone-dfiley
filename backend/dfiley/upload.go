@@ -47,6 +47,9 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 	if size < 0 {
 		return nil, errors.New("dfiley uploads require a known size")
 	}
+	if size == 0 {
+		return nil, fs.ErrorCantUploadEmptyFiles
+	}
 	if size > maxFileSize {
 		return nil, fmt.Errorf("dfiley upload exceeds the %d-byte file limit", maxFileSize)
 	}
@@ -180,7 +183,7 @@ func (c *client) upload(ctx context.Context, in io.Reader, size, chunkSize int64
 	}
 	uploadID := randomID.String()
 	filename := "rclone-" + uploadID + ".bin"
-	chunks := max(1, 1+(size-1)/chunkSize)
+	chunks := 1 + (size-1)/chunkSize
 	headers := make(http.Header)
 	fs.OpenOptionAddHTTPHeaders(headers, options)
 	headers.Set("Accept", "application/json")
