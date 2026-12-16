@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rclone/rclone/fs"
@@ -49,6 +50,9 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	if err != nil {
 		return nil, err
 	}
+	if err := checkFileAncestors(dirs, fullPath); err != nil {
+		return nil, err
+	}
 	moved := &Object{fs: f, remote: remote, id: o.id, size: o.size}
 	if file := findFile(dirs, fullPath); file != nil {
 		if file.id == o.id {
@@ -73,9 +77,6 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 	}
 
 	defer f.DirCacheFlush()
-	if o.fs != f {
-		defer o.fs.DirCacheFlush()
-	}
 	if err := f.moveFile(ctx, o.id, filename); err != nil {
 		return nil, fmt.Errorf("moving %q to %q: %w", o.remote, remote, err)
 	}
@@ -106,40 +107,137 @@ func (f *Fs) DirMove(ctx context.Context, src fs.Fs, srcRemote, dstRemote string
 	if dirs[dstPath] != nil || findFile(dirs, dstPath) != nil {
 		return fs.ErrorDirExists
 	}
-
-	type rename struct {
-		id       string
-		source   string
-		filename string
+	if err := checkFileAncestors(dirs, dstPath); err != nil {
+		return err
 	}
-	var renames []rename
+
+	var renames []directoryRename
 	for dir, listing := range dirs {
 		if dir != srcPath && !strings.HasPrefix(dir, srcPath+"/") {
 			continue
 		}
 		dstDir := dstPath + strings.TrimPrefix(dir, srcPath)
 		for _, file := range listing.files {
+			sourcePath := path.Join(dir, file.name)
+			if dirs[sourcePath] != nil {
+				return fmt.Errorf("dfiley source path %q is both a file and directory: %w", sourcePath, fs.ErrorIsDir)
+			}
 			fullPath := path.Join(dstDir, file.name)
 			filename, err := f.encodedFilename(fullPath)
 			if err != nil {
 				return fmt.Errorf("moving to %q: %w", fullPath, err)
 			}
-			renames = append(renames, rename{file.id, path.Join(dir, file.name), filename})
+			renames = append(renames, directoryRename{id: file.id, original: file.rawName, destination: filename})
 		}
 	}
-	slices.SortFunc(renames, func(a, b rename) int {
-		return strings.Compare(a.source, b.source)
+	slices.SortFunc(renames, func(a, b directoryRename) int {
+		if order := strings.Compare(a.original, b.original); order != 0 {
+			return order
+		}
+		return strings.Compare(a.id, b.id)
 	})
 	defer f.DirCacheFlush()
-	if srcFs != f {
-		defer srcFs.DirCacheFlush()
-	}
-	for i, entry := range renames {
-		if err := f.moveFile(ctx, entry.id, entry.filename); err != nil {
-			return fmt.Errorf("directory move stopped at %q after confirming %d of %d renames: %w", entry.source, i, len(renames), err)
+	return f.renameDirectoryFiles(ctx, renames)
+}
+
+type directoryRename struct {
+	id          string
+	original    string
+	destination string
+	form        url.Values
+}
+
+func (f *Fs) renameDirectoryFiles(ctx context.Context, renames []directoryRename) error {
+	var moveErr error
+	attempted := renames[:0]
+	for i := range renames {
+		entry := &renames[i]
+		form, err := f.client.fileEditSettings(ctx, entry.id)
+		if err != nil {
+			moveErr = fmt.Errorf("reading settings for %q: %w", entry.original, err)
+			break
+		}
+		entry.form = form
+		attempted = renames[:i+1]
+		if err := f.submitRename(ctx, entry.id, entry.destination, form); err != nil {
+			moveErr = fmt.Errorf("renaming %q: %w", entry.original, err)
+			break
 		}
 	}
-	return nil
+	if len(attempted) == 0 {
+		return moveErr
+	}
+
+	// A redirect can signal form validation failure. Verify every submitted
+	// rename with one listing pass instead of searching separately for each ID.
+	var names map[string]string
+	if moveErr == nil {
+		names, moveErr = f.directoryRenameNames(ctx, attempted)
+		if moveErr == nil {
+			for _, entry := range attempted {
+				if names[entry.id] != entry.destination {
+					moveErr = fmt.Errorf("dfiley did not store the requested directory move name for %q", entry.original)
+					break
+				}
+			}
+		}
+	}
+	if moveErr == nil {
+		return nil
+	}
+
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if names == nil {
+		var err error
+		names, err = f.directoryRenameNames(rollbackCtx, attempted)
+		if err != nil {
+			return errors.Join(moveErr, fmt.Errorf("checking which directory renames took effect: %w", err))
+		}
+	}
+	var rollbackErr error
+	for i := len(attempted) - 1; i >= 0; i-- {
+		entry := attempted[i]
+		// A rejected edit may still have stored a trimmed or normalized name.
+		if name := names[entry.id]; name != "" && name != entry.original {
+			if err := f.submitRename(rollbackCtx, entry.id, entry.original, entry.form); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restoring %q: %w", entry.original, err))
+			}
+		}
+	}
+	restored, err := f.directoryRenameNames(rollbackCtx, attempted)
+	if err != nil {
+		return errors.Join(moveErr, rollbackErr, fmt.Errorf("checking directory move rollback: %w", err))
+	}
+	remaining := 0
+	for _, entry := range attempted {
+		if restored[entry.id] != entry.original {
+			remaining++
+		}
+	}
+	if remaining > 0 {
+		return errors.Join(moveErr, rollbackErr, fmt.Errorf("directory move rollback could not restore %d of %d files", remaining, len(attempted)))
+	}
+	return fmt.Errorf("directory move rolled back: %w", moveErr)
+}
+
+func (f *Fs) directoryRenameNames(ctx context.Context, renames []directoryRename) (map[string]string, error) {
+	names := make(map[string]string, len(renames))
+	for _, entry := range renames {
+		names[entry.id] = ""
+	}
+	remaining := len(names)
+	err := f.scanFiles(ctx, func(file listedFile) bool {
+		if name, ok := names[file.id]; ok && name == "" {
+			names[file.id] = file.name
+			remaining--
+		}
+		return remaining > 0
+	})
+	if err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 func (f *Fs) moveFile(ctx context.Context, id, filename string) error {
@@ -151,8 +249,7 @@ func (f *Fs) moveFile(ctx context.Context, id, filename string) error {
 }
 
 func (f *Fs) renameFile(ctx context.Context, id, filename string, form url.Values) error {
-	form.Set("filename", filename)
-	if err := f.client.fileForm(ctx, url.PathEscape(id)+"/update", form); err != nil {
+	if err := f.submitRename(ctx, id, filename, form); err != nil {
 		return err
 	}
 	// Laravel can return the same redirect when it rejects a field.
@@ -166,12 +263,20 @@ func (f *Fs) renameFile(ctx context.Context, id, filename string, form url.Value
 	return nil
 }
 
+func (f *Fs) submitRename(ctx context.Context, id, filename string, form url.Values) error {
+	form.Set("filename", filename)
+	return f.client.fileForm(ctx, url.PathEscape(id)+"/update", form)
+}
+
 // fileEditSettings reads the values the site's edit form submits along
 // with the new name, so a move retains the existing sharing settings.
 func (c *client) fileEditSettings(ctx context.Context, id string) (url.Values, error) {
 	filePath := "/user/files/" + url.PathEscape(id)
 	res, err := c.call(ctx, http.MethodGet, filePath+"/edit", nil, nil, false)
 	if err != nil {
+		if res != nil && res.StatusCode == http.StatusNotFound {
+			return nil, fs.ErrorObjectNotFound
+		}
 		return nil, fmt.Errorf("loading dfiley file edit form: %w", err)
 	}
 	defer func() { _ = res.Body.Close() }()

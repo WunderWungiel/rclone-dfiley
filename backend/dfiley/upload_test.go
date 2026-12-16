@@ -85,6 +85,8 @@ func TestPutChunkedOverwrite(t *testing.T) {
 			}
 			delete(files, oldID)
 			http.Redirect(w, r, "/user/files", http.StatusFound)
+		case "/user/files/" + oldID + "/edit":
+			http.NotFound(w, r)
 		default:
 			t.Errorf("unexpected request to %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -160,6 +162,8 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 		case "/user/files/" + newID + "/delete":
 			tempName = ""
 			http.Redirect(w, r, "/user/files", http.StatusFound)
+		case "/user/files/" + newID + "/edit":
+			http.NotFound(w, r)
 		default:
 			t.Errorf("unexpected request to %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

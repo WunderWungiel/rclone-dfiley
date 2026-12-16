@@ -25,6 +25,8 @@ type listedFile struct {
 	id   string
 	name string
 	size int64
+	// rawName is the account filename before decoding and splitting it.
+	rawName string
 }
 
 type directory struct {
@@ -81,15 +83,22 @@ func findFile(dirs map[string]*directory, fullPath string) *listedFile {
 	return nil
 }
 
+func checkFileAncestors(dirs map[string]*directory, fullPath string) error {
+	for parent := path.Dir(fullPath); parent != "." && parent != "/"; parent = path.Dir(parent) {
+		if findFile(dirs, parent) != nil {
+			return fmt.Errorf("dfiley path component %q: %w", parent, fs.ErrorIsFile)
+		}
+	}
+	return nil
+}
+
 func (f *Fs) object(remote string, file listedFile) *Object {
 	return &Object{fs: f, remote: remote, id: file.id, size: file.size}
 }
 
-// DirCacheFlush invalidates the account listing.
+// DirCacheFlush invalidates cached listings across all roots of this account.
 func (f *Fs) DirCacheFlush() {
-	f.listMu.Lock()
-	defer f.listMu.Unlock()
-	f.dirs = nil
+	f.accountState().generation.Add(1)
 }
 
 // listDirectories replaces the cached snapshot only after all pages succeed.
@@ -100,7 +109,8 @@ func (f *Fs) listDirectories(ctx context.Context) (map[string]*directory, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if f.dirs != nil && time.Now().Before(f.expiresAt) {
+	generation := f.accountState().generation.Load()
+	if f.dirs != nil && f.listGeneration == generation && time.Now().Before(f.expiresAt) {
 		return f.dirs, nil
 	}
 
@@ -128,6 +138,7 @@ func (f *Fs) listDirectories(ctx context.Context) (map[string]*directory, error)
 			}
 			parent = fullPath
 		}
+		file.rawName = file.name
 		file.name = parts[len(parts)-1]
 		dirs[parent].files = append(dirs[parent].files, file)
 		return true
@@ -138,6 +149,7 @@ func (f *Fs) listDirectories(ctx context.Context) (map[string]*directory, error)
 
 	f.dirs = dirs
 	f.expiresAt = time.Now().Add(directoryCacheTTL)
+	f.listGeneration = generation
 	return dirs, nil
 }
 

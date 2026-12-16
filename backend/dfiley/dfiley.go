@@ -13,8 +13,10 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/rclone/rclone/backend/overview"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configmap"
@@ -38,6 +40,16 @@ func init() {
 		Name:        "dfiley",
 		Description: "Dfiley.com",
 		NewFs:       NewFs,
+		Overview: &overview.BackendConfig{
+			Backend:          "dfiley",
+			Name:             "Dfiley",
+			Tier:             "Tier 4",
+			Maintainers:      "Third party",
+			IntegrationTests: "Not run",
+			Adoption:         "Experimental",
+			Features:         []string{"DirMove", "DuplicateFiles", "Move", "Purge"},
+			Precision:        int64(fs.ModTimeNotSupported),
+		},
 		Options: []fs.Option{{
 			Name:      "email",
 			Help:      "Email address of the dfiley account.",
@@ -88,9 +100,10 @@ type Fs struct {
 	client   *client
 	features *fs.Features
 
-	listMu    sync.Mutex
-	dirs      map[string]*directory
-	expiresAt time.Time
+	listMu         sync.Mutex
+	dirs           map[string]*directory
+	expiresAt      time.Time
+	listGeneration uint64
 }
 
 type accountKey struct {
@@ -98,16 +111,29 @@ type accountKey struct {
 	email   string
 }
 
-var publicationLocks sync.Map // accountKey -> *sync.Mutex
+type accountState struct {
+	publication sync.Mutex
+	generation  atomic.Uint64
+}
+
+var accounts sync.Map // accountKey -> *accountState
 
 func (f *Fs) accountKey() accountKey {
 	return accountKey{baseURL: f.client.baseURL, email: f.client.email}
 }
 
+func (f *Fs) accountState() *accountState {
+	key := f.accountKey()
+	if state, ok := accounts.Load(key); ok {
+		return state.(*accountState)
+	}
+	state, _ := accounts.LoadOrStore(key, new(accountState))
+	return state.(*accountState)
+}
+
 // Different roots can publish or replace files in the same flat account.
 func (f *Fs) lockPublication() func() {
-	lock, _ := publicationLocks.LoadOrStore(f.accountKey(), new(sync.Mutex))
-	mutex := lock.(*sync.Mutex)
+	mutex := &f.accountState().publication
 	mutex.Lock()
 	return mutex.Unlock
 }

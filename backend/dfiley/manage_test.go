@@ -58,6 +58,8 @@ func TestRemoveAndPurge(t *testing.T) {
 			}
 			delete(files, removed)
 			http.Redirect(w, r, "/user/files", http.StatusFound)
+		case "/user/files/" + removed + "/edit":
+			http.NotFound(w, r)
 		case "/user/files/delete/all":
 			if r.Method != http.MethodPost || r.Header.Get("X-CSRF-TOKEN") == "" {
 				t.Error("invalid bulk delete request")

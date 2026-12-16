@@ -56,8 +56,8 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 	}
 
 	id, err := f.client.upload(ctx, in, size, chunkSize, options)
-	if err != nil {
-		f.DirCacheFlush()
+	var finalErr *finalChunkError
+	if err != nil && !errors.As(err, &finalErr) {
 		return nil, err
 	}
 
@@ -66,6 +66,17 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 	defer unlock()
 	f.DirCacheFlush()
 	defer f.DirCacheFlush()
+	if finalErr != nil {
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		id, err = f.findTemporaryUpload(checkCtx, finalErr.filename)
+		cancel()
+		if err != nil {
+			return nil, errors.Join(finalErr, err)
+		}
+		if id == "" {
+			return nil, finalErr
+		}
+	}
 	published := false
 	defer func() {
 		if !published {
@@ -79,6 +90,9 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 
 	dirs, err := f.listDirectories(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkFileAncestors(dirs, fullPath); err != nil {
 		return nil, err
 	}
 	var oldID string
@@ -101,18 +115,57 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 	if err := f.renameFile(ctx, id, filename, form); err != nil {
 		return nil, fmt.Errorf("renaming dfiley upload: %w", err)
 	}
-	published = true
 	o := &Object{fs: f, remote: remote, id: id, size: size}
 	if oldID != "" {
 		if err := f.deleteFile(ctx, oldID); err != nil {
+			if errors.Is(err, errFileStillListed) {
+				return nil, fmt.Errorf("deleting original %s failed: %w", oldID, err)
+			}
+			// Keep the replacement when we cannot confirm that the original
+			// still exists.
+			published = true
 			return o, fmt.Errorf("uploaded replacement %s, but deleting original %s failed: %w", id, oldID, err)
 		}
 	}
+	published = true
 	if replace != nil {
 		replace.id = id
 		replace.size = size
 	}
 	return o, nil
+}
+
+type finalChunkError struct {
+	filename string
+	err      error
+}
+
+func (e *finalChunkError) Error() string { return e.err.Error() }
+func (e *finalChunkError) Unwrap() error { return e.err }
+
+// findTemporaryUpload can recover an upload committed before the final
+// response failed. Only a unique match for this upload's random name is safe.
+func (f *Fs) findTemporaryUpload(ctx context.Context, filename string) (string, error) {
+	var id string
+	ambiguous := false
+	err := f.scanFiles(ctx, func(file listedFile) bool {
+		if file.name != filename {
+			return true
+		}
+		if id != "" && file.id != id {
+			ambiguous = true
+			return false
+		}
+		id = file.id
+		return true
+	})
+	if err != nil {
+		return "", fmt.Errorf("locating temporary upload: %w", err)
+	}
+	if ambiguous {
+		return "", errors.New("multiple files match the temporary upload name")
+	}
+	return id, nil
 }
 
 func (c *client) upload(ctx context.Context, in io.Reader, size, chunkSize int64, options []fs.OpenOption) (string, error) {
@@ -175,7 +228,11 @@ func (c *client) upload(ctx context.Context, in io.Reader, size, chunkSize int64
 		headers.Set("Content-Type", mp.FormDataContentType())
 		id, err := c.uploadChunk(ctx, headers, body.Bytes(), last)
 		if err != nil {
-			return "", fmt.Errorf("uploading chunk %d/%d of %s: %w", index+1, chunks, filename, err)
+			err = fmt.Errorf("uploading chunk %d/%d of %s: %w", index+1, chunks, filename, err)
+			if last {
+				err = &finalChunkError{filename: filename, err: err}
+			}
+			return "", err
 		}
 		if last {
 			return id, nil

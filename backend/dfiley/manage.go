@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 )
@@ -68,19 +69,45 @@ func (o *Object) Remove(ctx context.Context) error {
 	return o.fs.deleteFile(ctx, o.id)
 }
 
+var errFileStillListed = errors.New("dfiley still has the file after deletion")
+
 func (f *Fs) deleteFile(ctx context.Context, id string) error {
-	err := f.client.fileForm(ctx, url.PathEscape(id)+"/delete", url.Values{"_method": {"DELETE"}})
-	if errors.Is(err, fs.ErrorObjectNotFound) {
+	deleteErr := f.client.fileForm(ctx, url.PathEscape(id)+"/delete", url.Values{"_method": {"DELETE"}})
+	if errors.Is(deleteErr, fs.ErrorObjectNotFound) {
 		return nil
 	}
+	found, err := f.fileExists(ctx, id)
+	if err != nil && ctx.Err() != nil {
+		// The server may have received the delete before cancellation.
+		// Establish whether the old file survives before rolling back an overwrite.
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		found, err = f.fileExists(checkCtx, id)
+	}
 	if err != nil {
-		return err
+		return errors.Join(deleteErr, fmt.Errorf("checking dfiley deletion: %w", err))
+	}
+	if found {
+		return errors.Join(deleteErr, errFileStillListed)
+	}
+	return nil
+}
+
+func (f *Fs) fileExists(ctx context.Context, id string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// The edit endpoint addresses the file by ID directly. If its response
+	// does not establish whether the file exists, fall back to the listing.
+	_, editErr := f.client.fileEditSettings(ctx, id)
+	if errors.Is(editErr, fs.ErrorObjectNotFound) {
+		return false, nil
+	}
+	if editErr == nil {
+		return true, nil
 	}
 	_, found, err := f.fileNameByID(ctx, id)
-	if err == nil && found {
-		return errors.New("dfiley still lists the file after deletion")
-	}
-	return err
+	return found, err
 }
 
 // Purge deletes all files beneath dir, including files in its virtual subdirectories.
