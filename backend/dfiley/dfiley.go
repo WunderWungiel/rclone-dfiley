@@ -88,10 +88,28 @@ type Fs struct {
 	client   *client
 	features *fs.Features
 
-	publishMu sync.Mutex
 	listMu    sync.Mutex
 	dirs      map[string]*directory
 	expiresAt time.Time
+}
+
+type accountKey struct {
+	baseURL string
+	email   string
+}
+
+var publicationLocks sync.Map // accountKey -> *sync.Mutex
+
+func (f *Fs) accountKey() accountKey {
+	return accountKey{baseURL: f.client.baseURL, email: f.client.email}
+}
+
+// Different roots can publish or replace files in the same flat account.
+func (f *Fs) lockPublication() func() {
+	lock, _ := publicationLocks.LoadOrStore(f.accountKey(), new(sync.Mutex))
+	mutex := lock.(*sync.Mutex)
+	mutex.Lock()
+	return mutex.Unlock
 }
 
 // NewFs constructs an Fs for the configured account and root path.
@@ -168,6 +186,8 @@ func (o *Object) Remove(context.Context) error { return fs.ErrorNotImplemented }
 var (
 	_ fs.Fs              = (*Fs)(nil)
 	_ fs.DirCacheFlusher = (*Fs)(nil)
+	_ fs.Mover           = (*Fs)(nil)
+	_ fs.DirMover        = (*Fs)(nil)
 	_ fs.Object          = (*Object)(nil)
 	_ fs.IDer            = (*Object)(nil)
 )

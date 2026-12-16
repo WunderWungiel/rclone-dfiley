@@ -30,7 +30,7 @@
 7. DONE. Put: chunked upload under a temporary `.bin` name (extensionless names are refused),
    `upload_auto_delete=0`, then rename to the full path; overwrite = upload, delete old.
    Refuse paths over 255 characters (the server silently cuts them).
-8. Rename/Move via /user/files/<ID>/update; DirMove = rename every file under the prefix.
+8. DONE. Server-side Move via /user/files/<ID>/update. DirMove renames every file under the prefix.
 9. Remove, Purge (delete/all), About (from getUploadConfig); empty dirs not persisted.
 10. Size cache + exact_size; unit tests on recorded HTML/JSON fixtures.
 11. rclone integration suite, then restic trial (scripts/restic-trial.sh, docs/restic-trial.md).

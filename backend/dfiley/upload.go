@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/rclone/rclone/fs"
@@ -38,9 +37,9 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, op
 
 func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, replace *Object, options []fs.OpenOption) (_ *Object, err error) {
 	fullPath := path.Join(f.root, remote)
-	filename := f.opt.Enc.FromStandardPath(fullPath)
-	if utf8.RuneCountInString(filename) > 255 {
-		return nil, errors.New("dfiley path exceeds 255 characters after encoding")
+	filename, err := f.encodedFilename(fullPath)
+	if err != nil {
+		return nil, err
 	}
 	if remote == "" {
 		return nil, fs.ErrorIsDir
@@ -63,8 +62,9 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 	}
 
 	// Only publication needs serialization. Chunk transfers can run concurrently.
-	f.publishMu.Lock()
-	defer f.publishMu.Unlock()
+	unlock := f.lockPublication()
+	defer unlock()
+	f.DirCacheFlush()
 	defer f.DirCacheFlush()
 	published := false
 	defer func() {
@@ -97,18 +97,9 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 		return nil, fs.ErrorIsDir
 	}
 
-	form := url.Values{"filename": {filename}, "access_status": {"0"}, "password": {""}}
-	if err := f.client.fileForm(ctx, id, "update", form); err != nil {
+	form := url.Values{"access_status": {"0"}, "password": {""}}
+	if err := f.renameFile(ctx, id, filename, form); err != nil {
 		return nil, fmt.Errorf("renaming dfiley upload: %w", err)
-	}
-	// The form redirects even when Laravel rejects a field. Check the stored
-	// name before deleting the original.
-	name, found, err := f.fileNameByID(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("checking dfiley rename: %w", err)
-	}
-	if !found || name != filename {
-		return nil, errors.New("dfiley did not store the requested filename")
 	}
 	published = true
 	o := &Object{fs: f, remote: remote, id: id, size: size}
