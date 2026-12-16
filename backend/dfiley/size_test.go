@@ -40,6 +40,17 @@ func setTestSizeCacheDir(t *testing.T) {
 	})
 }
 
+func TestExactSizeDefault(t *testing.T) {
+	reg, err := fs.Find("dfiley")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := reg.Options.Get("exact_size")
+	if exact == nil || exact.Default != false {
+		t.Fatal("exact_size should default to false")
+	}
+}
+
 func TestExactSizeRecordedDownload(t *testing.T) {
 	setTestSizeCacheDir(t)
 	listing := readSizeFixture(t, "files.html")
@@ -102,14 +113,6 @@ func TestExactSizeRecordedDownload(t *testing.T) {
 	}))
 	t.Cleanup(site.Close)
 
-	reg, err := fs.Find("dfiley")
-	if err != nil {
-		t.Fatal(err)
-	}
-	exact := reg.Options.Get("exact_size")
-	if exact == nil || exact.Default != true {
-		t.Error("exact_size should default to true")
-	}
 	mount := func(email string, enabled bool) *Fs {
 		t.Helper()
 		opt := &Options{}

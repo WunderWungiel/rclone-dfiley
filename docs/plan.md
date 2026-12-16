@@ -13,7 +13,7 @@
 - Keep original names. Do NOT encode size/mtime in names.
 - Exact sizes the chomikuj way (copy backend/chomikuj/size.go + sizecache.go from ../rclone-chomikuj):
   listing sizes are rounded ("1.21 GB"), so get exact size via download/create + 1-byte ranged GET,
-  cache it by file ID (persisted, keyed by account); `exact_size` ON by default (restic needs it).
+  cache it by file ID (persisted, keyed by account). `exact_size` is off by default. Enable it for restic.
 - No modtimes (only upload time to the minute); no hashes for now (R2 ETag = MD5 for small files only).
 - Leave ../rclone-chomikuj untouched.
 
@@ -32,8 +32,8 @@
    Refuse paths over 255 characters (the server silently cuts them).
 8. DONE. Server-side Move via /user/files/<ID>/update. DirMove renames every file under the prefix.
 9. DONE. Remove, Purge (delete/all), About (free bytes from getUploadConfig); empty dirs not persisted.
-10. DONE. Exact sizes by default from a one-byte ranged GET, persisted by account and file ID.
-    Disable `exact_size` to use the rounded listing sizes. Unit tests replay sanitized HTML and JSON captures.
+10. DONE. `exact_size` opts in to a one-byte ranged GET for exact sizes, persisted by account and file ID.
+    Unit tests replay sanitized HTML and JSON captures.
 11. rclone integration suite, then restic trial (scripts/restic-trial.sh, docs/restic-trial.md).
 12. README.md and docs/dfiley.md modelled on the chomikuj docs.
 

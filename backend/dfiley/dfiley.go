@@ -68,8 +68,8 @@ func init() {
 			Advanced: true,
 		}, {
 			Name:     "exact_size",
-			Help:     "Fetch exact file sizes and cache them between runs. Disable to use the rounded sizes from the listing.",
-			Default:  true,
+			Help:     "Fetch exact file sizes and cache them between runs. By default, use rounded sizes from the listing. Enable for restic.",
+			Default:  false,
 			Advanced: true,
 		}, {
 			Name:     "user_agent",
