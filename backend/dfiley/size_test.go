@@ -172,7 +172,7 @@ func TestExactSizeRecordedDownload(t *testing.T) {
 	response.Store(3)
 	checkObject(mount("empty-200@example.test", true), 0)
 	total := probes.Load()
-	checkObject(mount("third@example.test", false), wantSize)
+	checkObject(mount("third@example.test", false), -1)
 	if got := probes.Load(); got != total {
 		t.Fatalf("exact_size=false issued %d size probes", got-total)
 	}

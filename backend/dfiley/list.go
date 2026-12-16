@@ -24,7 +24,6 @@ var fileIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{15}$`)
 type listedFile struct {
 	id   string
 	name string
-	size int64
 	// rawName is the account filename before decoding and splitting it.
 	rawName string
 }
@@ -106,7 +105,8 @@ func checkFileAncestors(dirs map[string]*directory, fullPath string) error {
 }
 
 func (f *Fs) object(remote string, file listedFile) *Object {
-	return &Object{fs: f, remote: remote, id: file.id, size: file.size}
+	// The size stays unknown unless fetchSize finds the exact one.
+	return &Object{fs: f, remote: remote, id: file.id, size: -1}
 }
 
 // DirCacheFlush invalidates cached listings across all roots of this account.
@@ -250,8 +250,7 @@ func parseListPage(r io.Reader) ([]listedFile, int, error) {
 }
 
 func parseFileCard(card *html.Node) (listedFile, error) {
-	file := listedFile{size: -1}
-	var sizeText string
+	var file listedFile
 	for n := range card.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
@@ -264,24 +263,10 @@ func parseFileCard(card *html.Node) (listedFile, error) {
 			}
 		case hasClass(n, "filemanager-file-title"):
 			file.name = nodeText(n)
-		case sizeText == "" && hasClass(n, "filemanager-file-meta"):
-			sizeText = strings.TrimSpace(nodeText(n))
 		}
 	}
 	if file.id == "" || file.name == "" {
 		return listedFile{}, fmt.Errorf("dfiley file card is missing its ID or name")
-	}
-	// The site labels its binary units KB, MB, GB, and so on.
-	fields := strings.Fields(sizeText)
-	if len(fields) == 2 && slices.Contains([]string{"B", "KB", "MB", "GB", "TB", "PB"}, fields[1]) {
-		unit := fields[1]
-		if unit != "B" {
-			unit = unit[:1] + "iB"
-		}
-		var size fs.SizeSuffix
-		if err := size.Set(fields[0] + unit); err == nil {
-			file.size = int64(size)
-		}
 	}
 	return file, nil
 }

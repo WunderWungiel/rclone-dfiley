@@ -3,9 +3,9 @@
 // dfiley has no folders and no public API: the backend drives the web
 // app's own endpoints (see docs/api-notes.md). Paths are stored in the
 // file name, which the site keeps as-is, slashes included. Names are
-// otherwise the original ones. Listings only show rounded sizes, so exact
-// sizes are fetched with a ranged GET and cached by file ID, as the
-// chomikuj backend does. Modification times are not supported.
+// otherwise the original ones. Listings only show rounded sizes, so sizes are
+// unknown unless exact ones are asked for: those are fetched with a ranged
+// GET and cached by file ID, as the chomikuj backend does. Modification times are not supported.
 package dfiley
 
 import (
@@ -68,7 +68,7 @@ func init() {
 			Advanced: true,
 		}, {
 			Name:     "exact_size",
-			Help:     "Fetch exact file sizes and cache them between runs. By default, use rounded sizes from the listing. Enable for restic.",
+			Help:     "Fetch exact file sizes and cache them between runs. By default, sizes are unknown (-1), as listings only have rounded ones. Enable for sync and restic.",
 			Default:  false,
 			Advanced: true,
 		}, {

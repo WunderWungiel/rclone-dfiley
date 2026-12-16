@@ -70,14 +70,14 @@ func TestListPaginatedVirtualDirectories(t *testing.T) {
 	for _, entry := range entries {
 		names[entry.Remote()] = entry.Size()
 	}
-	if want := (map[string]int64{"a & b.txt": 51, "sub": -1}); !reflect.DeepEqual(names, want) {
+	if want := (map[string]int64{"a & b.txt": -1, "sub": -1}); !reflect.DeepEqual(names, want) {
 		t.Fatalf("root entries = %v, want %v", names, want)
 	}
 	obj, err := remote.NewObject(ctx, "sub/é.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id := obj.(*Object).ID(); id != "bbbbbbbbbbbbbbb" || obj.Size() != 1536 {
+	if id := obj.(*Object).ID(); id != "bbbbbbbbbbbbbbb" || obj.Size() != -1 {
 		t.Fatalf("object %q has ID %q and size %d", obj.Remote(), id, obj.Size())
 	}
 	if _, err := remote.List(ctx, "missing"); err != fs.ErrorDirNotFound {

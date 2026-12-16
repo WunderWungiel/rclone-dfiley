@@ -109,7 +109,7 @@ func TestServerSideMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if moved.Remote() != "tree/moved" || moved.Fs() != src || moved.Size() != 3 || moved.(fs.IDer).ID() != second {
+	if moved.Remote() != "tree/moved" || moved.Fs() != src || moved.Size() != -1 || moved.(fs.IDer).ID() != second {
 		t.Fatalf("unexpected moved object %v", moved)
 	}
 	if _, err := dst.NewObject(ctx, "renamed/sub/世界"); !errors.Is(err, fs.ErrorObjectNotFound) {
