@@ -10,7 +10,6 @@ package dfiley
 
 import (
 	"context"
-	"io"
 	"path"
 	"strings"
 	"sync"
@@ -89,6 +88,7 @@ type Fs struct {
 	client   *client
 	features *fs.Features
 
+	publishMu sync.Mutex
 	listMu    sync.Mutex
 	dirs      map[string]*directory
 	expiresAt time.Time
@@ -138,10 +138,6 @@ func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
 func (f *Fs) Hashes() hash.Set         { return hash.Set(hash.None) }
 func (f *Fs) Features() *fs.Features   { return f.features }
 
-func (f *Fs) Put(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) (fs.Object, error) {
-	return nil, fs.ErrorNotImplemented
-}
-
 func (f *Fs) Mkdir(context.Context, string) error { return fs.ErrorNotImplemented }
 func (f *Fs) Rmdir(context.Context, string) error { return fs.ErrorNotImplemented }
 
@@ -166,10 +162,6 @@ func (o *Object) Hash(context.Context, hash.Type) (string, error) {
 }
 
 func (o *Object) SetModTime(context.Context, time.Time) error { return fs.ErrorCantSetModTime }
-
-func (o *Object) Update(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) error {
-	return fs.ErrorNotImplemented
-}
 
 func (o *Object) Remove(context.Context) error { return fs.ErrorNotImplemented }
 

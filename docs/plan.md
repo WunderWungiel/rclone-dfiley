@@ -27,7 +27,7 @@
 5. DONE. List: parse paginated /user/files HTML into objects and cache directories synthesized
    from name prefixes. Sizes use the rounded listing values until step 10.
 6. DONE. Read: download/create -> 302 to presigned R2 URL -> full or ranged GET.
-7. Put: chunked upload under a temporary `.bin` name (extensionless names are refused),
+7. DONE. Put: chunked upload under a temporary `.bin` name (extensionless names are refused),
    `upload_auto_delete=0`, then rename to the full path; overwrite = upload, delete old.
    Refuse paths over 255 characters (the server silently cuts them).
 8. Rename/Move via /user/files/<ID>/update; DirMove = rename every file under the prefix.

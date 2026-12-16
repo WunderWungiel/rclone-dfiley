@@ -2,7 +2,10 @@ module github.com/WunderWungiel/rclone-dfiley
 
 go 1.27.4
 
-require github.com/rclone/rclone v1.76.0
+require (
+	github.com/google/uuid v1.6.0
+	github.com/rclone/rclone v1.76.0
+)
 
 require (
 	bazil.org/fuse v0.0.0-20230120002735-62a210ff1fd5 // indirect
@@ -116,7 +119,6 @@ require (
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.23 // indirect
 	github.com/googleapis/gax-go/v2 v2.26.2 // indirect
 	github.com/gopherjs/gopherjs v1.21.0 // indirect
