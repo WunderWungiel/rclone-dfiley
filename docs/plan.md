@@ -19,14 +19,16 @@
 
 ## Next steps
 1. Commit the scaffold and docs (plan.md, api-notes.md) on main.
-2. Probe on a test file: max file name length, which characters survive a rename
+2. DONE (results in api-notes.md). Probe on a test file: max file name length, which characters survive a rename
    (`~ | # %`, spaces, Unicode, leading dot), and set the encoder to match.
-3. Probe: /user/files pagination (`?page=N`?), page size, `delete/all` `ids` format,
+3. DONE except session lifetime. Probe: /user/files pagination (`?page=N`?), page size, `delete/all` `ids` format,
    a multi-chunk upload (>90 MiB), session lifetime / re-login.
 4. Client: login, CSRF refresh, pacer + retries (a chunk POST got ERR_CONNECTION_CLOSED once).
 5. List: parse /user/files HTML into objects; synthesize dirs from name prefixes; dir cache.
 6. Read: download/create -> 302 to presigned R2 URL -> Range GET.
-7. Put: chunked upload with Dropzone fields, `upload_auto_delete=0`; overwrite = upload, delete old.
+7. Put: chunked upload under a temporary `.bin` name (extensionless names are refused),
+   `upload_auto_delete=0`, then rename to the full path; overwrite = upload, delete old.
+   Refuse paths over 255 characters (the server silently cuts them).
 8. Rename/Move via /user/files/<ID>/update; DirMove = rename every file under the prefix.
 9. Remove, Purge (delete/all), About (from getUploadConfig); empty dirs not persisted.
 10. Size cache + exact_size; unit tests on recorded HTML/JSON fixtures.

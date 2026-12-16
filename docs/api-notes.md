@@ -58,7 +58,23 @@ file=<chunk bytes, filename = original name>
 The list gives neither. Sizes: download/create + 1-byte ranged GET, cached by file ID
 (as in the chomikuj backend). Modtimes: not supported. Names stay original.
 
+## Probe results (cmd/dfiley-probe, 2026-12-16)
+- Upload keeps only the base name: `a/sub/upload.txt` is stored as `upload.txt`.
+- Upload refuses names with no extension (also a bare trailing `.`): HTTP body
+  `{"type":"error","msg":"You cannot upload files of this type."}`. `.txt .bin .zip .exe .sh .php
+  .html .js .partial .zzqq` are accepted. So: upload under a safe name (`.bin`), then rename.
+- Rename keeps everything tried, including `/` (leading, trailing, doubled, `..`), `\ ~ | # % ? * : " < >`,
+  Unicode, emoji, tab, newline, control characters, leading and trailing dot.
+  Only leading and trailing spaces are trimmed (other whitespace at the ends: not tested).
+- Rename answers 302 to /user/files. Longer names are silently cut to 255 characters (not bytes),
+  and that limit covers the whole path.
+- List: 20 files per page, `?page=N`, an empty page past the end. No `data-share` for these files:
+  read the checkbox `id` and the following `.filemanager-file-title`.
+- `delete/all`: `ids=a,b` works. `ids[]=` gives HTTP 500; a JSON array gives 302 but deletes nothing,
+  so always verify rather than trust the status.
+- Multi-chunk upload (95 MiB) works. Its ETag is multipart (`...-19`), so not an MD5 of the content.
+  A 1-byte ranged GET returns the exact size in `Content-Range`.
+
 ## Open items
-- Session lifetime and re-login.
-- Pagination of `/user/files`, page size.
-- Large (multi-chunk) upload behaviour, `delete/all` `ids` format.
+- Session cookies last 2 h (`max-age=7200`); `remember=on` adds a `remember_web_*` cookie (400 days).
+  Behaviour after expiry and re-login: not tested.
