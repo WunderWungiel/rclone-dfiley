@@ -167,10 +167,6 @@ func (o *Object) Hash(context.Context, hash.Type) (string, error) {
 
 func (o *Object) SetModTime(context.Context, time.Time) error { return fs.ErrorCantSetModTime }
 
-func (o *Object) Open(context.Context, ...fs.OpenOption) (io.ReadCloser, error) {
-	return nil, fs.ErrorNotImplemented
-}
-
 func (o *Object) Update(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) error {
 	return fs.ErrorNotImplemented
 }

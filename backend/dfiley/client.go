@@ -42,11 +42,12 @@ type session struct {
 }
 
 type client struct {
-	http     *http.Client
-	pacer    *fs.Pacer
-	baseURL  string
-	email    string
-	password string
+	http         *http.Client
+	downloadHTTP *http.Client
+	pacer        *fs.Pacer
+	baseURL      string
+	email        string
+	password     string
 
 	sessionMu sync.RWMutex
 	session   *session
@@ -74,12 +75,19 @@ func newClient(ctx context.Context, opt *Options, baseURL string) (*client, erro
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	// Global request headers may contain credentials for the site.
+	downloadCtx, downloadConfig := fs.AddConfig(ctx)
+	downloadConfig.Headers = nil
+	downloadConfig.Cookie = false
+	downloadHTTP := fshttp.NewClient(downloadCtx)
+	downloadHTTP.CheckRedirect = httpClient.CheckRedirect
 	return &client{
-		http:     httpClient,
-		pacer:    fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(10*time.Millisecond), pacer.MaxSleep(2*time.Second), pacer.DecayConstant(2))),
-		baseURL:  strings.TrimRight(baseURL, "/"),
-		email:    opt.Email,
-		password: password,
+		http:         httpClient,
+		downloadHTTP: downloadHTTP,
+		pacer:        fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(10*time.Millisecond), pacer.MaxSleep(2*time.Second), pacer.DecayConstant(2))),
+		baseURL:      strings.TrimRight(baseURL, "/"),
+		email:        opt.Email,
+		password:     password,
 	}, nil
 }
 
