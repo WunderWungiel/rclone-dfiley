@@ -25,7 +25,7 @@
    a multi-chunk upload (>90 MiB), session lifetime / re-login.
 4. DONE. Client: login, CSRF refresh, pacer + retries (a chunk POST got ERR_CONNECTION_CLOSED once).
 5. DONE. List: parse paginated /user/files HTML into objects and cache directories synthesized
-   from name prefixes. Sizes use the rounded listing values until step 10.
+   from name prefixes. Sizes are unknown (-1) unless `exact_size` is on.
 6. DONE. Read: download/create -> 302 to presigned R2 URL -> full or ranged GET.
 7. DONE. Put: chunked upload under a temporary `.bin` name (extensionless names are refused),
    `upload_auto_delete=0`, then rename to the full path; overwrite = upload, delete old.
@@ -36,7 +36,7 @@
     Unit tests replay sanitized HTML and JSON captures.
 11. DONE. Live rclone integration suite and 32 MiB restic trial. See
     [commands and results](restic-trial.md).
-12. README.md and docs/dfiley.md modelled on the chomikuj docs.
+12. DONE. README.md and docs/dfiley.md modelled on the chomikuj docs.
 
 ## Watch out
 - Uploads with auto-delete != 0 vanish: always send 0.
