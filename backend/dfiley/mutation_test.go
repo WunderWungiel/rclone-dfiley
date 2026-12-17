@@ -2,9 +2,11 @@ package dfiley
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -31,6 +33,8 @@ type mutationSite struct {
 	rejectDelete string
 	cancelDelete context.CancelFunc
 	badUpload    bool
+	tempName     string
+	t            *testing.T
 }
 
 func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
@@ -48,14 +52,36 @@ func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
 		for id, name := range s.files {
 			fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, id, html.EscapeString(name))
 		}
-	case "/upload":
-		part, header, err := r.FormFile("file")
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
+	case "/upload/direct":
+		if r.Method != http.MethodPost {
+			s.t.Errorf("unexpected direct upload method %s", r.Method)
 		}
-		_ = part.Close()
-		s.files[uploadFile] = header.Filename
+		s.tempName = r.FormValue("name")
+		if !strings.HasSuffix(s.tempName, ".bin") || r.FormValue("size") != "3" ||
+			r.FormValue("upload_auto_delete") != "0" || r.FormValue("password") != "" {
+			s.t.Errorf("invalid direct upload start: %v", r.PostForm)
+		}
+		fmt.Fprintf(w, `{"type":"success","token":"token","part_size":16,"parts":[{"part_number":1,"url":"http://%s/upload-part/1"}]}`, r.Host)
+	case "/upload-part/1":
+		if r.Method != http.MethodPut {
+			s.t.Errorf("unexpected upload part method %s", r.Method)
+		}
+		data, err := io.ReadAll(r.Body)
+		if err != nil || string(data) != "abc" {
+			s.t.Errorf("upload part body %q: %v", data, err)
+		}
+		w.Header().Set("ETag", `"etag"`)
+		w.WriteHeader(http.StatusOK)
+	case "/upload/direct/complete":
+		if r.Method != http.MethodPost || r.FormValue("token") != "token" {
+			s.t.Errorf("invalid direct upload completion")
+		}
+		var parts []directUploadPart
+		if err := json.Unmarshal([]byte(r.FormValue("parts")), &parts); err != nil || len(parts) != 1 ||
+			parts[0].PartNumber != 1 || parts[0].ETag != `"etag"` {
+			s.t.Errorf("invalid completed parts %q: %v", r.FormValue("parts"), err)
+		}
+		s.files[uploadFile] = s.tempName
 		if s.badUpload {
 			fmt.Fprint(w, "{")
 			return
@@ -93,8 +119,9 @@ func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *mutationSite) mount(t *testing.T) (context.Context, *Fs) {
+	s.t = t
 	ctx, c := testClient(t, s.serve)
-	return ctx, &Fs{client: c, opt: Options{ChunkSize: 16}}
+	return ctx, &Fs{client: c, opt: Options{}}
 }
 
 func putTestFile(ctx context.Context, f *Fs, remote string) (fs.Object, error) {
@@ -155,7 +182,7 @@ func TestRemoveInvalidatesOtherRootsWithoutRescanningAccount(t *testing.T) {
 	duringRemove := s.listCalls - before
 	s.mu.Unlock()
 	if duringRemove != 0 {
-		t.Errorf("Remove made %d listing requests when the edit endpoint already confirmed absence", duringRemove)
+		s.t.Errorf("Remove made %d listing requests when the edit endpoint already confirmed absence", duringRemove)
 	}
 	if _, err := other.NewObject(ctx, "file"); !errors.Is(err, fs.ErrorObjectNotFound) {
 		t.Fatalf("lookup through the other root returned %v", err)
@@ -169,7 +196,7 @@ func TestDirMoveRollsBackRejectedRenameAndCanRetry(t *testing.T) {
 		t.Fatal("expected a rejected directory move")
 	}
 	if _, err := f.NewObject(ctx, "from/a"); err != nil {
-		t.Errorf("accepted rename was not rolled back: %v", err)
+		s.t.Errorf("accepted rename was not rolled back: %v", err)
 	}
 	s.mu.Lock()
 	s.rejectRename = ""
@@ -181,10 +208,10 @@ func TestDirMoveRollsBackRejectedRenameAndCanRetry(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.files[firstFile] != "to/a" || s.files[secondFile] != "to/b" {
-		t.Errorf("retry left files at %v", s.files)
+		s.t.Errorf("retry left files at %v", s.files)
 	}
 	if calls := s.listCalls - before; calls > 2 {
-		t.Errorf("successful two-file DirMove made %d listing passes, want at most two", calls)
+		s.t.Errorf("successful two-file DirMove made %d listing passes, want at most two", calls)
 	}
 }
 

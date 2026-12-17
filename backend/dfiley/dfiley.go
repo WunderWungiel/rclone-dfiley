@@ -28,8 +28,6 @@ import (
 const (
 	rootURL          = "https://dfiley.com"
 	defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
-	// defaultChunkSize is the chunk size the web uploader uses (getUploadConfig.chunkSize).
-	defaultChunkSize = 90 * fs.Mebi
 	// maxFileSize is the account's limit (getUploadConfig.maxFileSize, 5.98 GiB).
 	maxFileSize = 6421479424
 )
@@ -76,11 +74,6 @@ func init() {
 			IsPassword: true,
 			Sensitive:  true,
 		}, {
-			Name:     "chunk_size",
-			Help:     "Upload chunk size.\n\nThe web uploader sends 90 MiB chunks; the server may refuse larger ones.",
-			Default:  defaultChunkSize,
-			Advanced: true,
-		}, {
 			Name:     "exact_size",
 			Help:     "Fetch exact file sizes and cache them between runs. By default, sizes are unknown (-1), as listings only have rounded ones. Enable for sync and restic.",
 			Default:  false,
@@ -107,7 +100,6 @@ type Options struct {
 	Email        string               `config:"email"`
 	Password     string               `config:"password"`
 	OTPSecretKey string               `config:"otp_secret_key"`
-	ChunkSize    fs.SizeSuffix        `config:"chunk_size"`
 	ExactSize    bool                 `config:"exact_size"`
 	UserAgent    string               `config:"user_agent"`
 	Enc          encoder.MultiEncoder `config:"encoding"`

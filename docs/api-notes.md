@@ -23,7 +23,24 @@ The backend has to speak the same HTTP calls the web UI makes.
 - `chunkSize`: 94371840 (90 MiB), `forceChunking: true` (every upload is chunked).
 - `maxUploadFiles`: 10 per batch; no blocked file types.
 
-## Upload: `POST /upload` (multipart), headers `X-CSRF-TOKEN`, `X-Requested-With: XMLHttpRequest`, `Accept: application/json`
+## Upload
+
+**2026-12-17:** the site enabled `directUpload` in `uploadConfig`; the old
+`POST /upload` endpoint now returns HTTP 500. The web UI uses the direct
+upload flow below; this backend does the same.
+
+### Direct upload
+Headers: `X-CSRF-TOKEN`, `X-Requested-With: XMLHttpRequest`, `Accept: application/json`.
+1. `POST /upload/direct` (form: `name`, `size`, `password`, `upload_auto_delete`)
+   returns `{"type":"success","token":"...","part_size":94371840,"parts":[{"part_number":1,"url":"<presigned PUT>"}, ...]}`.
+2. `PUT` each part's bytes to its presigned URL; response `ETag` header is
+   collected as `{"part_number":n,"etag":"..."}`.
+3. `POST /upload/direct/complete` (form: `token`, `parts` = JSON array of
+   `{part_number, etag}`) returns the same success JSON as the old upload:
+   `{"type":"success","download_id":"download_<ID>","download_link":"https://dfiley.com/<ID>/file",...}`.
+4. `POST /upload/direct/abort` (form: `token`) aborts an incomplete upload.
+
+### Legacy multipart upload (no longer accepted)
 Fields, in the order Dropzone sends them:
 ```
 dzuuid=<uuid v4, same for all chunks>  dzchunkindex=0..n-1

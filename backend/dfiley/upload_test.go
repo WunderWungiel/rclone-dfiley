@@ -1,6 +1,7 @@
 package dfiley
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"io"
@@ -16,13 +17,13 @@ import (
 	"github.com/rclone/rclone/lib/kv"
 )
 
-func TestPutChunkedOverwrite(t *testing.T) {
+func TestPutDirectOverwrite(t *testing.T) {
 	const oldID = "aaaaaaaaaaaaaaa"
 	const newID = "bbbbbbbbbbbbbbb"
 	const fullPath = "root/sub/世界"
 	uploadResponse := readSizeFixture(t, "upload-success.json")
 	var mu sync.Mutex
-	var uploadID, multipartName string
+	var multipartName string
 	var firstAttempts int
 	files := map[string]string{oldID: fullPath}
 	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -34,47 +35,58 @@ func TestPutChunkedOverwrite(t *testing.T) {
 			for id, name := range files {
 				fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span><span class="filemanager-file-meta">3 B</span></div>`, id, html.EscapeString(name))
 			}
-		case "/upload":
-			part, header, err := r.FormFile("file")
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
+		case "/upload/direct":
+			if r.Method != http.MethodPost {
+				t.Errorf("unexpected method %s", r.Method)
+			}
+			multipartName = r.FormValue("name")
+			for key, want := range map[string]string{"name": multipartName, "size": "5", "password": "", "upload_auto_delete": "0"} {
+				if got := r.FormValue(key); got != want {
+					t.Errorf("direct upload %s = %q, want %q", key, got, want)
+				}
+			}
+			if !strings.HasSuffix(multipartName, ".bin") || r.Header.Get("X-CSRF-TOKEN") != "test-token" ||
+				!strings.HasSuffix(r.Header.Get("Referer"), "/user/files") {
+				t.Error("direct upload is missing its temporary name, CSRF header, or Referer")
+			}
+			fmt.Fprintf(w, `{"type":"success","token":"upload-token","part_size":3,"parts":[{"part_number":1,"url":"http://%s/part/1"},{"part_number":2,"url":"http://%s/part/2"}]}`, r.Host, r.Host)
+		case "/part/1":
+			if r.Method != http.MethodPut {
+				t.Errorf("unexpected part method %s", r.Method)
+			}
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != "abc" {
+				t.Errorf("invalid first part %q: %v", data, err)
+			}
+			firstAttempts++
+			if firstAttempts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			data, err := io.ReadAll(part)
-			_ = part.Close()
-			if err != nil {
-				t.Error(err)
+			w.Header().Set("ETag", `"etag-1"`)
+			w.WriteHeader(http.StatusOK)
+		case "/part/2":
+			if r.Method != http.MethodPut {
+				t.Errorf("unexpected part method %s", r.Method)
 			}
-			if uploadID == "" {
-				uploadID, multipartName = r.FormValue("dzuuid"), header.Filename
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != "de" || firstAttempts != 2 {
+				t.Errorf("invalid second part %q after %d attempts at the first: %v", data, firstAttempts, err)
 			}
-			for key, want := range map[string]string{"dzuuid": uploadID, "dztotalfilesize": "5", "size": "5", "dzchunksize": "3", "dztotalchunkcount": "2", "upload_auto_delete": "0", "password": ""} {
-				if got := r.FormValue(key); got != want {
-					t.Errorf("upload %s = %q, want %q", key, got, want)
-				}
+			w.Header().Set("ETag", `"etag-2"`)
+			w.WriteHeader(http.StatusOK)
+		case "/upload/direct/complete":
+			if r.FormValue("token") != "upload-token" || r.Header.Get("X-CSRF-TOKEN") != "test-token" {
+				t.Error("completion is missing the upload token or CSRF header")
 			}
-			if uploadID == "" || header.Filename != multipartName || !strings.HasSuffix(multipartName, ".bin") || r.Header.Get("X-CSRF-TOKEN") != "test-token" {
-				t.Error("upload is missing its stable temporary name, upload ID, or CSRF header")
+			var parts []directUploadPart
+			if err := json.Unmarshal([]byte(r.FormValue("parts")), &parts); err != nil || len(parts) != 2 ||
+				parts[0] != (directUploadPart{PartNumber: 1, ETag: `"etag-1"`}) ||
+				parts[1] != (directUploadPart{PartNumber: 2, ETag: `"etag-2"`}) {
+				t.Errorf("invalid completed parts %q: %v", r.FormValue("parts"), err)
 			}
-			switch r.FormValue("dzchunkindex") {
-			case "0":
-				if string(data) != "abc" || r.FormValue("dzchunkbyteoffset") != "0" {
-					t.Errorf("invalid first chunk %q", data)
-				}
-				firstAttempts++
-				if firstAttempts == 1 {
-					w.WriteHeader(http.StatusServiceUnavailable)
-				}
-			case "1":
-				if firstAttempts != 2 || string(data) != "de" || r.FormValue("dzchunkbyteoffset") != "3" {
-					t.Errorf("invalid second chunk %q after %d attempts at the first", data, firstAttempts)
-				}
-				files[newID] = multipartName
-				_, _ = w.Write(uploadResponse)
-			default:
-				t.Error("unexpected chunk index")
-			}
+			files[newID] = multipartName
+			_, _ = w.Write(uploadResponse)
 		case "/user/files/" + newID + "/update":
 			if files[oldID] != fullPath || files[newID] != multipartName || r.FormValue("filename") != fullPath || r.FormValue("access_status") != "0" {
 				t.Error("rename must publish the new upload under the full path while the original still exists")
@@ -94,7 +106,7 @@ func TestPutChunkedOverwrite(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	f := &Fs{root: "root", opt: Options{ChunkSize: 3, Enc: encoder.Base}, client: c}
+	f := &Fs{root: "root", opt: Options{Enc: encoder.Base}, client: c}
 	old, err := f.NewObject(ctx, "sub/世界")
 	if err != nil || old.(fs.IDer).ID() != oldID {
 		t.Fatalf("initial lookup returned %v, %v", old, err)
@@ -131,7 +143,7 @@ func TestPutRejectsOverlongEncodedPath(t *testing.T) {
 		t.Error("overlong path should be rejected before making a request")
 		w.WriteHeader(http.StatusBadRequest)
 	})
-	f := &Fs{root: "root", opt: Options{ChunkSize: 3, Enc: encoder.Base}, client: c}
+	f := &Fs{root: "root", opt: Options{Enc: encoder.Base}, client: c}
 	src := object.NewStaticObjectInfo(strings.Repeat("世", 251), time.Time{}, 0, true, nil, f)
 	_, err := f.Put(ctx, strings.NewReader(""), src)
 	if err == nil || !strings.Contains(err.Error(), "255") {
@@ -155,19 +167,20 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 			if tempName != "" {
 				fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, newID, html.EscapeString(tempName))
 			}
-		case "/upload":
-			part, header, err := r.FormFile("file")
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
+		case "/upload/direct":
+			tempName = r.FormValue("name")
+			if r.FormValue("size") != "1" || !strings.HasSuffix(tempName, ".bin") {
+				t.Error("one-byte direct upload must send its size and temporary name")
 			}
-			data, err := io.ReadAll(part)
-			_ = part.Close()
-			if string(data) != "x" || err != nil || r.FormValue("dztotalchunkcount") != "1" || r.FormValue("dztotalfilesize") != "1" {
-				t.Error("one-byte upload must send a single one-byte chunk")
+			fmt.Fprintf(w, `{"type":"success","token":"token","part_size":16,"parts":[{"part_number":1,"url":"http://%s/part/1"}]}`, r.Host)
+		case "/part/1":
+			data, err := io.ReadAll(r.Body)
+			if string(data) != "x" || err != nil || r.Method != http.MethodPut {
+				t.Error("one-byte upload must send a single one-byte part")
 			}
-			tempName = header.Filename
+			w.Header().Set("ETag", `"etag"`)
+			w.WriteHeader(http.StatusOK)
+		case "/upload/direct/complete":
 			fmt.Fprint(w, `{"type":"success","download_id":"download_bbbbbbbbbbbbbbb","download_link":"https://dfiley.com/bbbbbbbbbbbbbbb/file","preview_id":null,"preview_link":null}`)
 		case "/user/files/" + newID + "/update":
 			if r.FormValue("filename") != originalName {
@@ -184,7 +197,7 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	f := &Fs{opt: Options{ChunkSize: 3, Enc: encoder.Base}, client: c}
+	f := &Fs{opt: Options{Enc: encoder.Base}, client: c}
 	o, err := f.NewObject(ctx, originalName)
 	if err != nil {
 		t.Fatal(err)

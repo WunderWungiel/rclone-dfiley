@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"path"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/fserrors"
 )
 
 // Put uploads a file, replacing the existing object at its path if present.
@@ -53,12 +53,8 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 	if size > maxFileSize {
 		return nil, fmt.Errorf("dfiley upload exceeds the %d-byte file limit", maxFileSize)
 	}
-	chunkSize := int64(f.opt.ChunkSize)
-	if chunkSize <= 0 {
-		return nil, errors.New("dfiley chunk_size must be positive")
-	}
 
-	id, err := f.client.upload(ctx, in, size, chunkSize, options)
+	id, err := f.client.upload(ctx, in, size, options)
 	var finalErr *finalChunkError
 	if err != nil && !errors.As(err, &finalErr) {
 		return nil, err
@@ -176,53 +172,95 @@ func (f *Fs) findTemporaryUpload(ctx context.Context, filename string) (string, 
 	return id, nil
 }
 
-func (c *client) upload(ctx context.Context, in io.Reader, size, chunkSize int64, options []fs.OpenOption) (string, error) {
+// directUploadStart is the response from POST /upload/direct. The site
+// creates an S3 multipart upload and returns presigned PUT URLs for its parts.
+type directUploadStart struct {
+	Type     string `json:"type"`
+	Message  string `json:"msg"`
+	Token    string `json:"token"`
+	PartSize int64  `json:"part_size"`
+	Parts    []struct {
+		PartNumber int    `json:"part_number"`
+		URL        string `json:"url"`
+	} `json:"parts"`
+}
+
+type directUploadPart struct {
+	PartNumber int    `json:"part_number"`
+	ETag       string `json:"etag"`
+}
+
+func (c *client) upload(ctx context.Context, in io.Reader, size int64, options []fs.OpenOption) (string, error) {
 	randomID, err := uuid.NewRandom()
 	if err != nil {
 		return "", err
 	}
 	uploadID := randomID.String()
 	filename := "rclone-" + uploadID + ".bin"
-	chunks := 1 + (size-1)/chunkSize
+
 	headers := make(http.Header)
 	fs.OpenOptionAddHTTPHeaders(headers, options)
 	headers.Set("Accept", "application/json")
 	headers.Set("X-Requested-With", "XMLHttpRequest")
+	headers.Set("Referer", c.baseURL+"/user/files")
+	postHeaders := headers.Clone()
+	postHeaders.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	// Keep one multipart body in memory so the client can replay it on retry.
-	var body bytes.Buffer
-	body.Grow(int(min(size, chunkSize)) + 1024)
-	for index := int64(0); index < chunks; index++ {
+	form := url.Values{
+		"name":               {filename},
+		"size":               {strconv.FormatInt(size, 10)},
+		"password":           {""},
+		"upload_auto_delete": {"0"},
+	}
+	startRes, err := c.call(ctx, http.MethodPost, "/upload/direct", postHeaders, []byte(form.Encode()), false)
+	if err != nil {
+		return "", fmt.Errorf("starting direct upload: %w", err)
+	}
+	defer func() { _ = startRes.Body.Close() }()
+	if startRes.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("starting direct upload: HTTP %d", startRes.StatusCode)
+	}
+	var start directUploadStart
+	if err := json.NewDecoder(io.LimitReader(startRes.Body, 256<<10)).Decode(&start); err != nil {
+		return "", errors.New("invalid dfiley direct upload response")
+	}
+	if start.Type != "success" || start.Token == "" || start.PartSize <= 0 || len(start.Parts) == 0 {
+		return "", errors.New("dfiley rejected the upload")
+	}
+	partURLs := make(map[int64]string, len(start.Parts))
+	for _, part := range start.Parts {
+		if part.PartNumber <= 0 || part.URL == "" || partURLs[int64(part.PartNumber)] != "" {
+			return "", errors.New("invalid dfiley direct upload parts")
+		}
+		partURLs[int64(part.PartNumber)] = part.URL
+	}
+	chunks := 1 + (size-1)/start.PartSize
+	if int64(len(start.Parts)) != chunks {
+		return "", errors.New("dfiley direct upload returned a wrong number of parts")
+	}
+
+	// Abort an incomplete multipart upload if a part fails. Do not abort once
+	// completion has been requested, as its response may have been lost after
+	// the site committed the file.
+	abort := true
+	defer func() {
+		if abort {
+			c.abortDirectUpload(ctx, start.Token)
+		}
+	}()
+
+	buf := make([]byte, min(start.PartSize, size))
+	completed := make([]directUploadPart, 0, chunks)
+	for index := int64(1); index <= chunks; index++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		offset := index * chunkSize
-		last := index == chunks-1
-		body.Reset()
-		mp := multipart.NewWriter(&body)
-		for _, field := range [][2]string{
-			{"dzuuid", uploadID},
-			{"dzchunkindex", strconv.FormatInt(index, 10)},
-			{"dztotalfilesize", strconv.FormatInt(size, 10)},
-			{"dzchunksize", strconv.FormatInt(chunkSize, 10)},
-			{"dztotalchunkcount", strconv.FormatInt(chunks, 10)},
-			{"dzchunkbyteoffset", strconv.FormatInt(offset, 10)},
-			{"size", strconv.FormatInt(size, 10)},
-			{"password", ""},
-			{"upload_auto_delete", "0"},
-		} {
-			if err := mp.WriteField(field[0], field[1]); err != nil {
-				return "", err
-			}
+		offset := (index - 1) * start.PartSize
+		n := min(start.PartSize, size-offset)
+		if _, err := io.ReadFull(in, buf[:n]); err != nil {
+			return "", fmt.Errorf("reading upload part %d/%d of %s: %w", index, chunks, filename, err)
 		}
-		part, err := mp.CreateFormFile("file", filename)
-		if err != nil {
-			return "", err
-		}
-		if _, err := io.CopyN(part, in, min(chunkSize, size-offset)); err != nil {
-			return "", fmt.Errorf("reading upload chunk %d/%d: %w", index+1, chunks, err)
-		}
-		if last {
+		if index == chunks {
 			var extra [1]byte
 			if n, err := io.ReadFull(in, extra[:]); n != 0 {
 				return "", errors.New("source is larger than its declared upload size")
@@ -230,54 +268,101 @@ func (c *client) upload(ctx context.Context, in io.Reader, size, chunkSize int64
 				return "", fmt.Errorf("checking end of upload: %w", err)
 			}
 		}
-		if err := mp.Close(); err != nil {
-			return "", err
-		}
-		headers.Set("Content-Type", mp.FormDataContentType())
-		id, err := c.uploadChunk(ctx, headers, body.Bytes(), last)
+		etag, err := c.uploadPart(ctx, partURLs[index], buf[:n])
 		if err != nil {
-			err = fmt.Errorf("uploading chunk %d/%d of %s: %w", index+1, chunks, filename, err)
-			if last {
-				err = &finalChunkError{filename: filename, err: err}
-			}
-			return "", err
+			return "", fmt.Errorf("uploading part %d/%d of %s: %w", index, chunks, filename, err)
 		}
-		if last {
-			return id, nil
-		}
+		completed = append(completed, directUploadPart{PartNumber: int(index), ETag: etag})
 	}
-	return "", errors.New("dfiley upload did not send a final chunk")
+	partsJSON, err := json.Marshal(completed)
+	if err != nil {
+		return "", err
+	}
+	completeForm := url.Values{"token": {start.Token}, "parts": {string(partsJSON)}}
+	abort = false
+	res, err := c.call(ctx, http.MethodPost, "/upload/direct/complete", postHeaders, []byte(completeForm.Encode()), false)
+	if err != nil {
+		return "", &finalChunkError{filename: filename, err: fmt.Errorf("completing upload %s: %w", filename, err)}
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return "", &finalChunkError{filename: filename, err: fmt.Errorf("completing upload %s: HTTP %d", filename, res.StatusCode)}
+	}
+	var result struct {
+		Type       string `json:"type"`
+		Message    string `json:"msg"`
+		DownloadID string `json:"download_id"`
+	}
+	err = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&result)
+	if err != nil {
+		return "", &finalChunkError{filename: filename, err: errors.New("invalid dfiley upload response")}
+	}
+	if result.Type != "success" {
+		return "", &finalChunkError{filename: filename, err: errors.New("dfiley rejected the upload")}
+	}
+	id, ok := strings.CutPrefix(result.DownloadID, "download_")
+	if !ok || !fileIDPattern.MatchString(id) {
+		return "", &finalChunkError{filename: filename, err: errors.New("dfiley upload response has no valid file ID")}
+	}
+	return id, nil
 }
 
-func (c *client) uploadChunk(ctx context.Context, headers http.Header, body []byte, last bool) (string, error) {
-	res, err := c.call(ctx, http.MethodPost, "/upload", headers, body, true)
+// uploadPart sends one part directly to the presigned storage URL. The URL is
+// signed only for the host header, so no session credentials are sent.
+func (c *client) uploadPart(ctx context.Context, link string, data []byte) (string, error) {
+	parsed, err := url.Parse(link)
+	if err != nil || parsed.Host == "" || parsed.User != nil ||
+		(parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return "", errors.New("invalid upload URL")
+	}
+	var res *http.Response
+	err = c.pacer.Call(func() (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, link, bytes.NewReader(data))
+		if err != nil {
+			return false, err
+		}
+		res, err = c.downloadHTTP.Do(req)
+		if err != nil {
+			// http.Client errors include the signed URL.
+			var requestErr *url.Error
+			if errors.As(err, &requestErr) {
+				err = requestErr.Err
+			}
+			return ctx.Err() == nil && fserrors.ShouldRetry(err), err
+		}
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			_ = res.Body.Close()
+			return fserrors.ShouldRetryHTTP(res, retryStatusCodes), fmt.Errorf("upload part returned HTTP %d", res.StatusCode)
+		}
+		return false, nil
+	})
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d", res.StatusCode)
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
+	etag := res.Header.Get("ETag")
+	if etag == "" {
+		return "", errors.New("upload part response has no ETag")
 	}
-	var result struct {
-		Type       string `json:"type"`
-		DownloadID string `json:"download_id"`
+	return etag, nil
+}
+
+func (c *client) abortDirectUpload(ctx context.Context, token string) {
+	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	headers := http.Header{
+		"Content-Type":     {"application/x-www-form-urlencoded"},
+		"Accept":           {"application/json"},
+		"X-Requested-With": {"XMLHttpRequest"},
+		"Referer":          {c.baseURL + "/user/files"},
 	}
-	err = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&result)
-	if !last && err == io.EOF {
-		return "", nil
+	form := url.Values{"token": {token}}
+	res, err := c.call(abortCtx, http.MethodPost, "/upload/direct/abort", headers, []byte(form.Encode()), false)
+	if err == nil && res != nil {
+		_ = res.Body.Close()
 	}
-	if err != nil {
-		return "", errors.New("invalid dfiley upload response")
-	}
-	if result.Type != "success" {
-		return "", errors.New("dfiley rejected the upload chunk")
-	}
-	if !last {
-		return "", nil
-	}
-	id, ok := strings.CutPrefix(result.DownloadID, "download_")
-	if !ok || !fileIDPattern.MatchString(id) {
-		return "", errors.New("dfiley upload response has no valid file ID")
-	}
-	return id, nil
 }

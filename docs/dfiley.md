@@ -93,8 +93,10 @@ thousands of files, expect this to be slow.
 
 ### Uploads
 
-Files are sent in chunks (`chunk_size`, 90 MiB) under a temporary
-`rclone-<random>.bin` name and renamed afterwards. They are stored private,
+Files are uploaded directly to the site's storage with its direct-upload API:
+the backend asks dfiley for presigned multipart URLs (90 MiB parts), PUTs the
+parts to storage, and completes the upload under a temporary
+`rclone-<random>.bin` name before renaming it. They are stored private,
 without a password and without expiry.
 
 - The size must be known. For input of unknown size (`rclone rcat`), rclone
@@ -244,19 +246,6 @@ Properties:
 ### Advanced options
 
 Here are the Advanced options specific to dfiley (Dfiley.com).
-
-#### --dfiley-chunk-size
-
-Upload chunk size.
-
-The web uploader sends 90 MiB chunks; the server may refuse larger ones.
-
-Properties:
-
-- Config:      chunk_size
-- Env Var:     RCLONE_DFILEY_CHUNK_SIZE
-- Type:        SizeSuffix
-- Default:     90Mi
 
 #### --dfiley-exact-size
 
