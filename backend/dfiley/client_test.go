@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/lib/pacer"
 )
 
 func testClient(t *testing.T, handler http.HandlerFunc) (context.Context, *client) {
@@ -28,7 +30,17 @@ func testClient(t *testing.T, handler http.HandlerFunc) (context.Context, *clien
 	if err != nil {
 		t.Fatal(err)
 	}
+	fastPacing(c)
 	return ctx, c
+}
+
+// fastPacing keeps tests quick while production paces every request at 100 ms.
+func fastPacing(c *client) {
+	c.pacer.ModifyCalculator(func(calc pacer.Calculator) {
+		if d, ok := calc.(*pacer.Default); ok {
+			d.Update(pacer.MinSleep(time.Millisecond))
+		}
+	})
 }
 
 func TestClientSessionRecovery(t *testing.T) {
@@ -113,6 +125,54 @@ func TestClientSessionRecovery(t *testing.T) {
 	}
 	if logins.Load() != 2 || attempts.Load() != 6 {
 		t.Fatalf("got %d logins and %d upload attempts", logins.Load(), attempts.Load())
+	}
+}
+
+func TestClientRetriesThrottledRequests(t *testing.T) {
+	var requests atomic.Int32
+	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/files" {
+			t.Error("request reached an unexpected endpoint")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `<meta name="csrf-token" content="session-token">`)
+	})
+	c.throttle = time.Millisecond
+
+	res, err := c.call(ctx, http.MethodGet, "/user/files", nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if got := requests.Load(); got < 2 {
+		t.Fatalf("got %d requests after a 403, want a retry", got)
+	}
+}
+
+func TestClientGivesUpAfterThrottledRetries(t *testing.T) {
+	var requests atomic.Int32
+	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/files" {
+			t.Error("request reached an unexpected endpoint")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	})
+	c.throttle = time.Millisecond
+
+	_, err := c.call(ctx, http.MethodGet, "/user/files", nil, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected a 403 error after retries, got %v", err)
+	}
+	if got, want := requests.Load(), 3; got != int32(want) {
+		t.Fatalf("got %d requests, want %d (configured low-level retries)", got, want)
 	}
 }
 

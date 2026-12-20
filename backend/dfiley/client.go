@@ -26,10 +26,12 @@ import (
 const (
 	statusPageExpired = 419
 	twoFactorPath     = "/checkpoint/2fa/verify"
+	throttleDelay     = time.Minute
 )
 
 var retryStatusCodes = []int{
 	http.StatusRequestTimeout,
+	http.StatusForbidden,
 	http.StatusTooManyRequests,
 	http.StatusInternalServerError,
 	http.StatusBadGateway,
@@ -56,6 +58,7 @@ type client struct {
 	email        string
 	password     string
 	otpSecret    string // empty without 2FA
+	throttle     time.Duration
 
 	sessionMu sync.RWMutex
 	session   *session
@@ -106,11 +109,12 @@ func newClient(ctx context.Context, opt *Options, baseURL string) (*client, erro
 	return &client{
 		http:         httpClient,
 		downloadHTTP: downloadHTTP,
-		pacer:        fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(10*time.Millisecond), pacer.MaxSleep(2*time.Second), pacer.DecayConstant(2))),
+		pacer:        fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(100*time.Millisecond), pacer.MaxSleep(2*time.Second), pacer.DecayConstant(2))),
 		baseURL:      strings.TrimRight(baseURL, "/"),
 		email:        opt.Email,
 		password:     password,
 		otpSecret:    otpSecret,
+		throttle:     throttleDelay,
 	}, nil
 }
 
@@ -390,6 +394,11 @@ func (c *client) send(ctx context.Context, method, path string, headers http.Hea
 		if err == nil && res.StatusCode >= 400 {
 			_ = res.Body.Close()
 			err = fmt.Errorf("dfiley HTTP %d", res.StatusCode)
+			// A 403 is dfiley throttling automated traffic, not a bad
+			// request. Back off on a minute scale instead of failing.
+			if res.StatusCode == http.StatusForbidden {
+				err = pacer.RetryAfterError(err, c.throttle)
+			}
 		}
 		if fserrors.ContextError(ctx, &err) {
 			if res != nil && res.StatusCode < 400 {

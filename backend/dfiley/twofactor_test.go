@@ -102,6 +102,9 @@ func twoFactorClient(t *testing.T, secret string) (context.Context, *twoFactorSi
 		opt.OTPSecretKey = obscure.MustObscure(secret)
 	}
 	c, err := newClient(ctx, opt, server.URL)
+	if err == nil {
+		fastPacing(c)
+	}
 	return ctx, site, c, err
 }
 
