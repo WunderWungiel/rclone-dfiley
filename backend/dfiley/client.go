@@ -26,7 +26,15 @@ import (
 const (
 	statusPageExpired = 419
 	twoFactorPath     = "/checkpoint/2fa/verify"
-	throttleDelay     = time.Minute
+	// restic's rclone backend times out its HTTP requests after one minute
+	// by default (rclone.timeout). A startup operation makes several site
+	// requests, so keep both the 403 cooldown and total wait budget well
+	// inside that window.
+	resticHTTPTimeout = time.Minute
+	throttleDelay     = 5 * time.Second
+	maxThrottleWait   = 15 * time.Second
+	retryBaseDelay    = 100 * time.Millisecond
+	retryMaxDelay     = 2 * time.Second
 )
 
 var retryStatusCodes = []int{
@@ -41,6 +49,7 @@ var retryStatusCodes = []int{
 var (
 	errSessionExpired    = errors.New("dfiley session expired")
 	errTwoFactorRequired = errors.New("dfiley asks for a 2FA code")
+	errThrottleBudget    = errors.New("dfiley throttle wait budget exhausted")
 )
 
 // A new session value identifies each successful refresh, even if Laravel
@@ -58,6 +67,11 @@ type client struct {
 	password     string
 	otpSecret    string // empty without 2FA
 	throttle     time.Duration
+	throttleWait time.Duration
+	retryBase    time.Duration
+
+	throttleMu    sync.Mutex
+	throttleUntil time.Time
 
 	sessionMu sync.RWMutex
 	session   *session
@@ -114,6 +128,8 @@ func newClient(ctx context.Context, opt *Options, baseURL string) (*client, erro
 		password:     password,
 		otpSecret:    otpSecret,
 		throttle:     throttleDelay,
+		throttleWait: maxThrottleWait,
+		retryBase:    retryBaseDelay,
 	}, nil
 }
 
@@ -372,42 +388,146 @@ func (c *client) send(ctx context.Context, method, path string, headers http.Hea
 	if !strings.HasPrefix(path, "/") {
 		return nil, errors.New("dfiley request path must start with /")
 	}
-	var res *http.Response
-	call := c.pacer.CallNoRetry
-	if retry || method == http.MethodGet || method == http.MethodHead {
-		call = c.pacer.Call
+	retryable := retry || method == http.MethodGet || method == http.MethodHead
+	maxAttempts := max(fs.GetConfig(ctx).LowLevelRetries, 1)
+	if !retryable {
+		maxAttempts = 1
 	}
-	err := call(func() (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
-		if err != nil {
-			return false, err
-		}
-		req.Header = headers.Clone()
-		if req.Header == nil {
-			req.Header = make(http.Header)
+	backoff := 2 * c.retryBase
+	if backoff <= 0 {
+		backoff = 2 * retryBaseDelay
+	}
+	var res *http.Response
+	var err error
+	var throttledWait time.Duration
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if waitErr := c.waitForThrottle(ctx, &throttledWait); waitErr != nil {
+			return res, c.throttleError(err, waitErr)
 		}
 		throttled := false
-		res, err = c.http.Do(req)
-		if err == nil && res.StatusCode >= 400 {
-			_ = res.Body.Close()
-			err = fmt.Errorf("dfiley HTTP %d", res.StatusCode)
-			// A 403 is dfiley throttling automated traffic, not a bad
-			// request. Back off on a minute scale instead of failing.
-			if res.StatusCode == http.StatusForbidden {
-				err = pacer.RetryAfterError(err, c.throttle)
-				throttled = true
+		retryableErr := false
+		err = c.pacer.CallNoRetry(func() (bool, error) {
+			if err := ctx.Err(); err != nil {
+				return false, err
 			}
-		}
-		if fserrors.ContextError(ctx, &err) {
-			if res != nil && res.StatusCode < 400 {
+			req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+			if err != nil {
+				return false, err
+			}
+			req.Header = headers.Clone()
+			if req.Header == nil {
+				req.Header = make(http.Header)
+			}
+			res, err = c.http.Do(req)
+			if err == nil && res.StatusCode >= 400 {
 				_ = res.Body.Close()
+				err = fmt.Errorf("dfiley HTTP %d", res.StatusCode)
+				// A 403 is dfiley throttling automated traffic, not a bad
+				// request. Let the pacer finish immediately; the outer loop
+				// waits on the shared context-aware throttle gate.
+				if res.StatusCode == http.StatusForbidden {
+					c.noteThrottle()
+					throttled = true
+					retryableErr = true
+					return false, err
+				}
 			}
+			if fserrors.ContextError(ctx, &err) {
+				if res != nil && res.StatusCode < 400 {
+					_ = res.Body.Close()
+				}
+				return false, err
+			}
+			retryableErr = fserrors.ShouldRetry(err) || fserrors.ShouldRetryHTTP(res, retryStatusCodes)
 			return false, err
+		})
+		if !retryableErr {
+			return res, err
 		}
-		return throttled || fserrors.ShouldRetry(err) || fserrors.ShouldRetryHTTP(res, retryStatusCodes), err
-	})
+		if attempt >= maxAttempts {
+			if throttled {
+				return res, pacer.RetryAfterError(err, c.throttle)
+			}
+			return res, fserrors.RetryError(err)
+		}
+		if throttled {
+			continue
+		}
+		if waitErr := waitContext(ctx, backoff); waitErr != nil {
+			return res, fmt.Errorf("%w: %w", err, waitErr)
+		}
+		backoff = min(backoff*2, retryMaxDelay)
+	}
 	return res, err
+}
+
+func (c *client) noteThrottle() {
+	until := time.Now().Add(c.throttle)
+	c.throttleMu.Lock()
+	if until.After(c.throttleUntil) {
+		c.throttleUntil = until
+	}
+	c.throttleMu.Unlock()
+}
+
+// waitForThrottle waits for the shared 403 cooldown, bounded by this call's
+// wait budget and interrupted by context cancellation.
+func (c *client) waitForThrottle(ctx context.Context, waited *time.Duration) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.throttleMu.Lock()
+		until := c.throttleUntil
+		c.throttleMu.Unlock()
+		delay := time.Until(until)
+		if delay <= 0 {
+			return nil
+		}
+		if c.throttleWait > 0 {
+			remaining := c.throttleWait - *waited
+			if remaining <= 0 {
+				return errThrottleBudget
+			}
+			if delay > remaining {
+				delay = remaining
+			}
+		}
+		started := time.Now()
+		err := waitContext(ctx, delay)
+		*waited += time.Since(started)
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (c *client) throttleError(err, waitErr error) error {
+	if errors.Is(waitErr, errThrottleBudget) {
+		if err == nil {
+			err = errors.New("dfiley HTTP 403")
+		}
+		return pacer.RetryAfterError(err, c.throttle)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", err, waitErr)
+	}
+	return fmt.Errorf("waiting for dfiley throttle: %w", waitErr)
+}
+
+func waitContext(ctx context.Context, delay time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }

@@ -2,6 +2,7 @@ package dfiley
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +38,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) (context.Context, *clien
 
 // fastPacing keeps tests quick while production paces every request at 100 ms.
 func fastPacing(c *client) {
+	c.retryBase = time.Millisecond
 	c.pacer.ModifyCalculator(func(calc pacer.Calculator) {
 		if d, ok := calc.(*pacer.Default); ok {
 			d.Update(pacer.MinSleep(time.Millisecond))
@@ -215,6 +217,160 @@ func TestStorageForbiddenResponsesAreNotRetried(t *testing.T) {
 	}
 	if got := requests.Load(); got != 2 {
 		t.Fatalf("made %d storage requests, want one per forbidden call", got)
+	}
+}
+
+func TestThrottledRetryStopsAtContextDeadline(t *testing.T) {
+	var requests atomic.Int32
+	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) <= 2 {
+			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	})
+	// Warm the session and pacer so the retry wait, not startup pacing, is
+	// what the deadline has to interrupt.
+	res, err := c.call(ctx, http.MethodGet, "/user/files", nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+
+	c.throttle = time.Minute
+	reqCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.call(reqCtx, http.MethodGet, "/user/files", nil, nil, false)
+		done <- err
+	}()
+	var callErr error
+	select {
+	case callErr = <-done:
+		if callErr == nil {
+			t.Fatal("expected the throttled request to fail")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("403 throttle ignored the request context deadline")
+	}
+	if !errors.Is(callErr, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context deadline exceeded", callErr)
+	}
+	elapsed := time.Since(started)
+	if elapsed < 250*time.Millisecond || elapsed > 1500*time.Millisecond {
+		t.Fatalf("403 throttle took %v to honor a 500ms deadline", elapsed)
+	}
+	if got := requests.Load(); got != 3 {
+		t.Fatalf("made %d requests, want the two warmup requests plus one throttled request", got)
+	}
+}
+
+func TestThrottleWaitBudgetCapsRetries(t *testing.T) {
+	var requests atomic.Int32
+	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	})
+	c.throttle = 20 * time.Millisecond
+	c.throttleWait = 30 * time.Millisecond
+
+	started := time.Now()
+	_, err := c.send(ctx, http.MethodGet, "/user/files", nil, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected a 403 error after the throttle budget, got %v", err)
+	}
+	if retryAfter, ok := pacer.IsRetryAfter(err); !ok || retryAfter != c.throttle {
+		t.Fatalf("got retry-after %v, %t, want the %v throttle", retryAfter, ok, c.throttle)
+	}
+	if elapsed := time.Since(started); elapsed < c.throttleWait || elapsed > time.Second {
+		t.Fatalf("throttle budget stopped after %v, want at least %v", elapsed, c.throttleWait)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("made %d requests, want 2 before the wait budget was exhausted", got)
+	}
+}
+
+func TestMixedRetryableAndThrottledErrorsShareAttemptBudget(t *testing.T) {
+	var requests atomic.Int32
+	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if requests.Load() <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	})
+	c.throttle = time.Millisecond
+
+	_, err := c.send(ctx, http.MethodGet, "/user/files", nil, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected a 403 error after three attempts, got %v", err)
+	}
+	if got := requests.Load(); got != 3 {
+		t.Fatalf("made %d requests, want 3 shared low-level attempts", got)
+	}
+}
+
+func TestNonRetryableForbiddenDoesNotBlockPacer(t *testing.T) {
+	var requests atomic.Int32
+	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected method %s", r.Method)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	})
+	c.throttle = time.Minute
+
+	started := time.Now()
+	_, err := c.send(ctx, http.MethodPost, "/upload", nil, []byte("data"), false)
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected a 403 error, got %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("non-retryable 403 waited %v", elapsed)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("made %d requests, want one for the non-retryable POST", got)
+	}
+
+	// The shared throttle gate may delay later requests, but it must be
+	// interruptible instead of leaving the rclone pacer asleep for a minute.
+	reqCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	started = time.Now()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.send(reqCtx, http.MethodGet, "/user/files", nil, nil, false)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context deadline exceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pacer sleep outlived the request context")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("subsequent request took %v to honor the context", elapsed)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("made %d requests, want no retry after the throttled POST", got)
+	}
+}
+
+func TestThrottleBudgetFitsResticStartup(t *testing.T) {
+	if throttleDelay >= maxThrottleWait {
+		t.Fatalf("throttle delay %v must be below the wait budget %v", throttleDelay, maxThrottleWait)
+	}
+	// A startup can make several sequential site requests (session, listing
+	// pages). Even three worst-case waits must fit in restic's timeout.
+	if 3*maxThrottleWait >= resticHTTPTimeout {
+		t.Fatalf("three throttle budgets (%v) do not fit in restic's %v timeout", 3*maxThrottleWait, resticHTTPTimeout)
 	}
 }
 
