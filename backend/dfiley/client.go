@@ -31,7 +31,6 @@ const (
 
 var retryStatusCodes = []int{
 	http.StatusRequestTimeout,
-	http.StatusForbidden,
 	http.StatusTooManyRequests,
 	http.StatusInternalServerError,
 	http.StatusBadGateway,
@@ -390,6 +389,7 @@ func (c *client) send(ctx context.Context, method, path string, headers http.Hea
 		if req.Header == nil {
 			req.Header = make(http.Header)
 		}
+		throttled := false
 		res, err = c.http.Do(req)
 		if err == nil && res.StatusCode >= 400 {
 			_ = res.Body.Close()
@@ -398,6 +398,7 @@ func (c *client) send(ctx context.Context, method, path string, headers http.Hea
 			// request. Back off on a minute scale instead of failing.
 			if res.StatusCode == http.StatusForbidden {
 				err = pacer.RetryAfterError(err, c.throttle)
+				throttled = true
 			}
 		}
 		if fserrors.ContextError(ctx, &err) {
@@ -406,7 +407,7 @@ func (c *client) send(ctx context.Context, method, path string, headers http.Hea
 			}
 			return false, err
 		}
-		return fserrors.ShouldRetry(err) || fserrors.ShouldRetryHTTP(res, retryStatusCodes), err
+		return throttled || fserrors.ShouldRetry(err) || fserrors.ShouldRetryHTTP(res, retryStatusCodes), err
 	})
 	return res, err
 }

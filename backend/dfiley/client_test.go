@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -130,6 +131,8 @@ func TestClientSessionRecovery(t *testing.T) {
 
 func TestClientRetriesThrottledRequests(t *testing.T) {
 	var requests atomic.Int32
+	var timesMu sync.Mutex
+	var firstAttempt, secondAttempt time.Time
 	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/user/files" {
 			t.Error("request reached an unexpected endpoint")
@@ -137,12 +140,20 @@ func TestClientRetriesThrottledRequests(t *testing.T) {
 			return
 		}
 		if requests.Add(1) == 1 {
+			timesMu.Lock()
+			firstAttempt = time.Now()
+			timesMu.Unlock()
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		timesMu.Lock()
+		if secondAttempt.IsZero() {
+			secondAttempt = time.Now()
+		}
+		timesMu.Unlock()
 		fmt.Fprint(w, `<meta name="csrf-token" content="session-token">`)
 	})
-	c.throttle = time.Millisecond
+	c.throttle = 25 * time.Millisecond
 
 	res, err := c.call(ctx, http.MethodGet, "/user/files", nil, nil, false)
 	if err != nil {
@@ -151,6 +162,11 @@ func TestClientRetriesThrottledRequests(t *testing.T) {
 	_ = res.Body.Close()
 	if got := requests.Load(); got < 2 {
 		t.Fatalf("got %d requests after a 403, want a retry", got)
+	}
+	timesMu.Lock()
+	defer timesMu.Unlock()
+	if gap := secondAttempt.Sub(firstAttempt); gap < c.throttle {
+		t.Fatalf("retried %v after a 403, want at least the %v throttle", gap, c.throttle)
 	}
 }
 
@@ -171,8 +187,34 @@ func TestClientGivesUpAfterThrottledRetries(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("expected a 403 error after retries, got %v", err)
 	}
+	if retryAfter, ok := pacer.IsRetryAfter(err); !ok || retryAfter != c.throttle {
+		t.Fatalf("got retry-after %v, %t, want the %v throttle", retryAfter, ok, c.throttle)
+	}
 	if got, want := requests.Load(), 3; got != int32(want) {
 		t.Fatalf("got %d requests, want %d (configured low-level retries)", got, want)
+	}
+}
+
+func TestStorageForbiddenResponsesAreNotRetried(t *testing.T) {
+	var requests atomic.Int32
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(store.Close)
+	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("request reached the dfiley site")
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	if _, err := c.downloadGet(ctx, store.URL+"/download", nil, false, http.StatusOK); err == nil {
+		t.Fatal("expected the forbidden download to fail")
+	}
+	if _, err := c.uploadPart(ctx, store.URL+"/upload", []byte("data")); err == nil {
+		t.Fatal("expected the forbidden upload part to fail")
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("made %d storage requests, want one per forbidden call", got)
 	}
 }
 
