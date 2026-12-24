@@ -8,7 +8,8 @@
 //
 // It only renames and deletes files that it uploaded itself (all named
 // rclone-probe-...), and deletes them at the end, also when a step fails.
-// The raw output holds your account pages: don't commit or share it.
+// Use an empty test account: it makes hundreds of requests, and scans the
+// account for each check. The raw output holds your account pages: don't commit or share it.
 package main
 
 import (
@@ -19,7 +20,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -32,7 +32,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configfile"
 	"github.com/rclone/rclone/fs/config/obscure"
@@ -42,7 +41,6 @@ import (
 const (
 	rootURL   = "https://dfiley.com"
 	userAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
-	chunkSize = 90 << 20
 	outDir    = "testdata-raw"
 )
 
@@ -224,68 +222,79 @@ func (p *probe) login(email, password string) error {
 	return nil
 }
 
-// upload sends data as name in chunks, as Dropzone does, and returns the ID.
+// upload sends data as name with the direct upload API and returns the ID.
 func (p *probe) upload(name string, data []byte) (string, error) {
-	id := uuid.NewString()
-	total := max(1, (len(data)+chunkSize-1)/chunkSize)
-	var last []byte
-	for i := range total {
-		off := i * chunkSize
-		part := data[off:min(off+chunkSize, len(data))]
-		var buf bytes.Buffer
-		w := multipart.NewWriter(&buf)
-		for _, f := range [][2]string{
-			{"dzuuid", id},
-			{"dzchunkindex", strconv.Itoa(i)},
-			{"dztotalfilesize", strconv.Itoa(len(data))},
-			{"dzchunksize", strconv.Itoa(chunkSize)},
-			{"dztotalchunkcount", strconv.Itoa(total)},
-			{"dzchunkbyteoffset", strconv.Itoa(off)},
-			{"size", strconv.Itoa(len(data))},
-			{"password", ""},
-			{"upload_auto_delete", "0"},
-		} {
-			if err := w.WriteField(f[0], f[1]); err != nil {
-				return "", err
-			}
+	headers := map[string]string{
+		"Content-Type":     "application/x-www-form-urlencoded",
+		"X-CSRF-TOKEN":     p.token,
+		"X-Requested-With": "XMLHttpRequest",
+		"Accept":           "application/json",
+		"Referer":          rootURL + "/user/files",
+	}
+	form := url.Values{"name": {name}, "size": {strconv.Itoa(len(data))}, "password": {""}, "upload_auto_delete": {"0"}}
+	_, body, err := p.do("upload-start", "POST", "/upload/direct", headers, []byte(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	var start struct {
+		Type     string      `json:"type"`
+		Token    string      `json:"token"`
+		PartSize json.Number `json:"part_size"`
+		Parts    []struct {
+			PartNumber json.Number `json:"part_number"`
+			URL        string      `json:"url"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal(body, &start); err != nil || start.Type != "success" {
+		return "", fmt.Errorf("upload refused: %.200s", body)
+	}
+	partSize, err := start.PartSize.Int64()
+	if err != nil || partSize <= 0 {
+		return "", fmt.Errorf("upload has an invalid part size %q", start.PartSize)
+	}
+	type donePart struct {
+		PartNumber int64  `json:"part_number"`
+		ETag       string `json:"etag"`
+	}
+	var done []donePart
+	for _, part := range start.Parts {
+		number, err := part.PartNumber.Int64()
+		off := (number - 1) * partSize
+		if err != nil || off < 0 || off >= int64(len(data)) {
+			return "", fmt.Errorf("upload has an invalid part number %q", part.PartNumber)
 		}
-		fw, err := w.CreateFormFile("file", name)
-		if err != nil {
-			return "", err
-		}
-		if _, err := fw.Write(part); err != nil {
-			return "", err
-		}
-		if err := w.Close(); err != nil {
-			return "", err
-		}
+		chunk := data[off:min(off+partSize, int64(len(data)))]
 		for try := 1; ; try++ {
-			res, body, err := p.do("upload-chunk", "POST", "/upload", map[string]string{
-				"Content-Type":     w.FormDataContentType(),
-				"X-CSRF-TOKEN":     p.token,
-				"X-Requested-With": "XMLHttpRequest",
-				"Accept":           "application/json",
-			}, buf.Bytes())
-			if err == nil && res.StatusCode == http.StatusOK {
-				last = body
+			res, _, err := p.do("upload-part", "PUT", part.URL, nil, chunk)
+			if err == nil && res.StatusCode == http.StatusOK && res.Header.Get("ETag") != "" {
+				done = append(done, donePart{number, res.Header.Get("ETag")})
 				break
 			}
 			if err == nil {
 				err = fmt.Errorf("HTTP %d", res.StatusCode)
 			}
 			if try == 3 || p.ctx.Err() != nil {
-				return "", fmt.Errorf("uploading chunk %d/%d: %w", i+1, total, err)
+				return "", fmt.Errorf("uploading part %d/%d: %w", number, len(start.Parts), err)
 			}
-			p.note("chunk %d/%d try %d failed: %v", i+1, total, try, err)
+			p.note("part %d/%d try %d failed: %v", number, len(start.Parts), try, err)
 			time.Sleep(time.Duration(try) * 2 * time.Second)
 		}
+	}
+	parts, err := json.Marshal(done)
+	if err != nil {
+		return "", err
+	}
+	form = url.Values{"token": {start.Token}, "parts": {string(parts)}}
+	_, body, err = p.do("upload-complete", "POST", "/upload/direct/complete", headers, []byte(form.Encode()))
+	if err != nil {
+		return "", err
 	}
 	var r struct {
 		Type       string `json:"type"`
 		DownloadID string `json:"download_id"`
 	}
-	if err := json.Unmarshal(last, &r); err != nil || r.Type != "success" {
-		return "", fmt.Errorf("upload refused: %.200s", last)
+	if err := json.Unmarshal(body, &r); err != nil || r.Type != "success" {
+		return "", fmt.Errorf("upload refused: %.200s", body)
 	}
 	fileID := strings.TrimPrefix(r.DownloadID, "download_")
 	p.created[fileID] = true
