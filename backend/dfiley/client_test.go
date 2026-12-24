@@ -58,7 +58,7 @@ func TestClientSessionRecovery(t *testing.T) {
 			switch r.Method {
 			case http.MethodGet:
 				http.SetCookie(w, &http.Cookie{Name: "filebob_user_session", Value: "guest", Path: "/"})
-				fmt.Fprint(w, `<meta content="guest-token" name="csrf-token">`)
+				_, _ = fmt.Fprint(w, `<meta content="guest-token" name="csrf-token">`)
 			case http.MethodPost:
 				if cookie == nil || cookie.Value != "guest" || r.FormValue("_token") != "guest-token" ||
 					r.FormValue("email") != "user@example.test" || r.FormValue("password") != "test password" ||
@@ -74,7 +74,7 @@ func TestClientSessionRecovery(t *testing.T) {
 				http.Redirect(w, r, "/login", http.StatusFound)
 				return
 			}
-			fmt.Fprintf(w, `<meta name="csrf-token" content="session-%s-%t">`, cookie.Value, attempts.Load() > 0)
+			_, _ = fmt.Fprintf(w, `<meta name="csrf-token" content="session-%s-%t">`, cookie.Value, attempts.Load() > 0)
 		case "/upload":
 			body, err := io.ReadAll(r.Body)
 			if err != nil || string(body) != "chunk data" {
@@ -108,7 +108,7 @@ func TestClientSessionRecovery(t *testing.T) {
 			case 5:
 				w.WriteHeader(http.StatusServiceUnavailable)
 			case 6:
-				fmt.Fprint(w, "ok")
+				_, _ = fmt.Fprint(w, "ok")
 			default:
 				t.Error("unexpected upload retry")
 				w.WriteHeader(http.StatusBadRequest)
@@ -153,7 +153,7 @@ func TestClientRetriesThrottledRequests(t *testing.T) {
 			secondAttempt = time.Now()
 		}
 		timesMu.Unlock()
-		fmt.Fprint(w, `<meta name="csrf-token" content="session-token">`)
+		_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="session-token">`)
 	})
 	c.throttle = 25 * time.Millisecond
 
@@ -224,7 +224,7 @@ func TestThrottledRetryStopsAtContextDeadline(t *testing.T) {
 	var requests atomic.Int32
 	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if requests.Add(1) <= 2 {
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 			return
 		}
 		w.WriteHeader(http.StatusForbidden)
@@ -391,7 +391,7 @@ func TestClientRejectsFailedLogin(t *testing.T) {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
-		fmt.Fprint(w, `<meta name="csrf-token" content="guest-token">`)
+		_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="guest-token">`)
 	})
 	_, err := c.call(ctx, http.MethodGet, "/user/files", nil, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "login failed") {
@@ -417,7 +417,7 @@ func TestClientRecoversAfterLoginTokenFetchFails(t *testing.T) {
 				http.Redirect(w, r, "/user", http.StatusFound)
 				return
 			}
-			fmt.Fprint(w, `<meta name="csrf-token" content="guest-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="guest-token">`)
 		case "/user/files":
 			if cookieErr != nil {
 				http.Redirect(w, r, "/login", http.StatusFound)
@@ -427,7 +427,7 @@ func TestClientRecoversAfterLoginTokenFetchFails(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			fmt.Fprint(w, `<meta name="csrf-token" content="signed-in-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="signed-in-token">`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

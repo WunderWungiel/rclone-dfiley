@@ -53,7 +53,7 @@ func (s *twoFactorSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/login" && authenticated:
 		http.Redirect(w, r, "/user", http.StatusFound)
 	case r.URL.Path == "/login" && r.Method == http.MethodGet:
-		fmt.Fprint(w, page)
+		_, _ = fmt.Fprint(w, page)
 	case r.URL.Path == "/login":
 		s.logins++
 		s.start(w, false)
@@ -62,7 +62,7 @@ func (s *twoFactorSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case !authenticated:
 		http.Redirect(w, r, "/login", http.StatusFound)
 	case r.URL.Path == "/checkpoint/2fa/verify" && r.Method == http.MethodGet:
-		fmt.Fprint(w, page)
+		_, _ = fmt.Fprint(w, page)
 	case r.URL.Path == "/checkpoint/2fa/verify":
 		s.codes++
 		if s.expireCodes > 0 {
@@ -86,7 +86,7 @@ func (s *twoFactorSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case !verified:
 		http.Redirect(w, r, "/checkpoint/2fa/verify", http.StatusFound)
 	default:
-		fmt.Fprint(w, page)
+		_, _ = fmt.Fprint(w, page)
 	}
 }
 
@@ -108,7 +108,7 @@ func twoFactorClient(t *testing.T, secret string) (context.Context, *twoFactorSi
 	return ctx, site, c, err
 }
 
-func get(t *testing.T, ctx context.Context, c *client) {
+func get(ctx context.Context, t *testing.T, c *client) {
 	t.Helper()
 	res, err := c.call(ctx, http.MethodGet, "/user/files", nil, nil, false)
 	if err != nil {
@@ -127,7 +127,7 @@ func TestTwoFactorLogin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		get(t, ctx, c)
+		get(ctx, t, c)
 		if site.logins != 1 || site.codes != 1 {
 			t.Fatalf("got %d logins and %d codes", site.logins, site.codes)
 		}
@@ -141,11 +141,11 @@ func TestTwoFactorAfterSessionExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	get(t, ctx, c)
+	get(ctx, t, c)
 	site.mu.Lock()
 	clear(site.sessions)
 	site.mu.Unlock()
-	get(t, ctx, c)
+	get(ctx, t, c)
 	if site.logins != 1 || site.codes != 2 {
 		t.Fatalf("got %d logins and %d codes", site.logins, site.codes)
 	}
@@ -161,7 +161,7 @@ func TestTwoFactorRetriesAfterSessionExpiresDuringCode(t *testing.T) {
 	site.mu.Lock()
 	site.expireCodes = 1
 	site.mu.Unlock()
-	get(t, ctx, c)
+	get(ctx, t, c)
 	if site.logins != 2 || site.codes != 2 {
 		t.Fatalf("got %d logins and %d codes", site.logins, site.codes)
 	}

@@ -21,10 +21,10 @@ func TestListPaginatedVirtualDirectories(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+		_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 		switch r.URL.Query().Get("page") {
 		case "", "1":
-			fmt.Fprint(w, `
+			_, _ = fmt.Fprint(w, `
 				<div class="filemanager-file">
 					<input type="checkbox" id="aaaaaaaaaaaaaaa">
 					<a class="filemanager-file-title">dir/a &amp; <span>b</span>.txt</a>
@@ -35,10 +35,10 @@ func TestListPaginatedVirtualDirectories(t *testing.T) {
 		case "2":
 			secondPageRequests.Add(1)
 			if brokenPage.Load() {
-				fmt.Fprint(w, `<div class="filemanager-file"><a class="filemanager-file-title">broken</a></div>`)
+				_, _ = fmt.Fprint(w, `<div class="filemanager-file"><a class="filemanager-file-title">broken</a></div>`)
 				return
 			}
-			fmt.Fprint(w, `
+			_, _ = fmt.Fprint(w, `
 				<div class="filemanager-file">
 					<input type="checkbox" id="bbbbbbbbbbbbbbb">
 					<a class="filemanager-file-title">dir/sub/é.txt</a>

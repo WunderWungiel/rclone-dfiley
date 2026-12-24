@@ -91,20 +91,20 @@ func TestExactSizeRecordedDownload(t *testing.T) {
 			w.Header().Set("Content-Range", "bytes 0-0/99614721")
 		}
 		w.WriteHeader(storage.Status)
-		fmt.Fprint(w, storage.Body)
+		_, _ = fmt.Fprint(w, storage.Body)
 	}))
 	t.Cleanup(store.Close)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/user/files":
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 			_, _ = w.Write(listing)
 		case "/aaaaaaaaaaaaaaa/download/create":
 			if response.Load() == 5 {
 				http.NotFound(w, r)
 				return
 			}
-			fmt.Fprint(w, strings.ReplaceAll(string(create), "http://example.test", "http://"+r.Host))
+			_, _ = fmt.Fprint(w, strings.ReplaceAll(string(create), "http://example.test", "http://"+r.Host))
 		case "/download/aaaaaaaaaaaaaaa/test-token/big.bin":
 			http.Redirect(w, r, store.URL+"/object", http.StatusFound)
 		default:

@@ -35,7 +35,7 @@ func TestOpenDownload(t *testing.T) {
 		switch r.URL.Path {
 		case "/user/files":
 			http.SetCookie(w, &http.Cookie{Name: "filebob_user_session", Value: "test-session", Path: "/"})
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 		case "/aaaaaaaaaaaaaaa/download/create":
 			cookie, err := r.Cookie("filebob_user_session")
 			if r.Method != http.MethodPost || err != nil || cookie.Value != "test-session" ||
@@ -46,7 +46,7 @@ func TestOpenDownload(t *testing.T) {
 			}
 			n := creates.Add(1)
 			link := fmt.Sprintf("http://%s/download/aaaaaaaaaaaaaaa/%d/virtual/dir/a.bin", r.Host, n)
-			fmt.Fprintf(w, `{"type":"success","download_link":%q}`, link)
+			_, _ = fmt.Fprintf(w, `{"type":"success","download_link":%q}`, link)
 		default:
 			cookie, err := r.Cookie("filebob_user_session")
 			if r.URL.Path != fmt.Sprintf("/download/aaaaaaaaaaaaaaa/%d/a.bin", creates.Load()) ||

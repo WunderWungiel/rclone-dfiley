@@ -45,12 +45,12 @@ func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Has("page") {
 			s.listCalls++
 		}
-		fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+		_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 		if len(s.files) == 0 {
-			fmt.Fprint(w, `<div class="empty"></div>`)
+			_, _ = fmt.Fprint(w, `<div class="empty"></div>`)
 		}
 		for id, name := range s.files {
-			fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, id, html.EscapeString(name))
+			_, _ = fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, id, html.EscapeString(name))
 		}
 	case "/upload/direct":
 		if r.Method != http.MethodPost {
@@ -61,7 +61,7 @@ func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
 			r.FormValue("upload_auto_delete") != "0" || r.FormValue("password") != "" {
 			s.t.Errorf("invalid direct upload start: %v", r.PostForm)
 		}
-		fmt.Fprintf(w, `{"type":"success","token":"token","part_size":16,"parts":[{"part_number":1,"url":"http://%s/upload-part/1"}]}`, r.Host)
+		_, _ = fmt.Fprintf(w, `{"type":"success","token":"token","part_size":16,"parts":[{"part_number":1,"url":"http://%s/upload-part/1"}]}`, r.Host)
 	case "/upload-part/1":
 		if r.Method != http.MethodPut {
 			s.t.Errorf("unexpected upload part method %s", r.Method)
@@ -83,10 +83,10 @@ func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.files[uploadFile] = s.tempName
 		if s.badUpload {
-			fmt.Fprint(w, "{")
+			_, _ = fmt.Fprint(w, "{")
 			return
 		}
-		fmt.Fprintf(w, `{"type":"success","download_id":"download_%s"}`, uploadFile)
+		_, _ = fmt.Fprintf(w, `{"type":"success","download_id":"download_%s"}`, uploadFile)
 	default:
 		id, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/user/files/"), "/")
 		if _, ok := s.files[id]; !ok {
@@ -95,7 +95,7 @@ func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch action {
 		case "edit":
-			fmt.Fprintf(w, `<form action="/user/files/%s/update"><input name="access_status" value="0"></form>`, id)
+			_, _ = fmt.Fprintf(w, `<form action="/user/files/%s/update"><input name="access_status" value="0"></form>`, id)
 		case "update":
 			if id != s.rejectRename {
 				name := r.FormValue("filename")

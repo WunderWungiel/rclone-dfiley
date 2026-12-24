@@ -33,7 +33,7 @@ func TestRemoveAndPurge(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/user/files":
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 			var ids []string
 			for id := range files {
 				ids = append(ids, id)
@@ -43,10 +43,10 @@ func TestRemoveAndPurge(t *testing.T) {
 			start := min(max(0, page-1)*20, len(ids))
 			end := min(start+20, len(ids))
 			for _, id := range ids[start:end] {
-				fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, id, files[id])
+				_, _ = fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, id, files[id])
 			}
 			if end < len(ids) {
-				fmt.Fprintf(w, `<a class="page-link" rel="next" href="?page=%d">Next</a>`, max(1, page)+1)
+				_, _ = fmt.Fprintf(w, `<a class="page-link" rel="next" href="?page=%d">Next</a>`, max(1, page)+1)
 			}
 		case "/user/files/" + removed + "/delete":
 			if r.Method != http.MethodPost || r.FormValue("_method") != "DELETE" || r.Header.Get("X-CSRF-TOKEN") == "" {
@@ -135,7 +135,7 @@ func TestAbout(t *testing.T) {
 	ctx, c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/user/files":
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">
 <script>
 let uploadConfig = {
     clientReminingSpace: "2097151999799",
