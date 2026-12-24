@@ -1,7 +1,7 @@
 # rclone-dfiley
 
 An [rclone](https://rclone.org) backend for [dfiley.com](https://dfiley.com),
-built as a custom rclone binary (rclone v1.76.0 plus `dfiley`).
+built as a custom rclone binary (rclone v1.76.1 plus `dfiley`).
 
 dfiley has no public API, so the backend drives the website's own forms and
 pages. Treat it as **experimental**: a change to the site can break it. It
