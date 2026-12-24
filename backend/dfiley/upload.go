@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,8 +68,6 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 	// Only publication needs serialization. Chunk transfers can run concurrently.
 	unlock := f.lockPublication()
 	defer unlock()
-	f.DirCacheFlush()
-	defer f.DirCacheFlush()
 	if finalErr != nil {
 		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		id, err = f.findTemporaryUpload(checkCtx, finalErr.filename)
@@ -92,27 +89,27 @@ func (f *Fs) put(ctx context.Context, in io.Reader, remote string, size int64, r
 		}
 	}()
 
-	dirs, err := f.listDirectories(ctx)
+	var oldID string
+	err = f.checkListing(ctx, func(dirs map[string]*directory) (bool, error) {
+		oldID = ""
+		if err := checkFileAncestors(dirs, fullPath); err != nil {
+			return false, err
+		}
+		if replace != nil {
+			if !hasFile(dirs, fullPath, replace.id) {
+				return false, fs.ErrorObjectNotFound
+			}
+			oldID = replace.id
+		} else if old := findFile(dirs, fullPath); old != nil {
+			oldID = old.id
+		} else if dirs[fullPath] != nil {
+			return false, fs.ErrorIsDir
+		}
+		// Never delete a file that has meanwhile been renamed.
+		return oldID == "" || f.hasPath(ctx, oldID, fullPath), nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if err := checkFileAncestors(dirs, fullPath); err != nil {
-		return nil, err
-	}
-	var oldID string
-	if replace != nil {
-		parent, name := path.Split(fullPath)
-		dir := dirs[strings.TrimSuffix(parent, "/")]
-		if dir == nil || !slices.ContainsFunc(dir.files, func(file listedFile) bool {
-			return file.id == replace.id && file.name == name
-		}) {
-			return nil, fs.ErrorObjectNotFound
-		}
-		oldID = replace.id
-	} else if old := findFile(dirs, fullPath); old != nil {
-		oldID = old.id
-	} else if dirs[fullPath] != nil {
-		return nil, fs.ErrorIsDir
 	}
 
 	form := url.Values{"access_status": {"0"}, "password": {""}}

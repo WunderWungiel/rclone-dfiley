@@ -13,7 +13,6 @@ import (
 	"path"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/backend/overview"
@@ -114,20 +113,15 @@ type Fs struct {
 	features  *fs.Features
 	sizeCache *sizeCache
 
-	listMu         sync.Mutex
-	dirs           map[string]*directory
-	expiresAt      time.Time
-	listGeneration uint64
+	// The directory tree built from version dirsVersion of the account's files.
+	dirsMu      sync.Mutex
+	dirs        map[string]*directory
+	dirsVersion uint64
 }
 
 type accountKey struct {
 	baseURL string
 	email   string
-}
-
-type accountState struct {
-	publication sync.Mutex
-	generation  atomic.Uint64
 }
 
 var accounts sync.Map // accountKey -> *accountState
@@ -141,7 +135,7 @@ func (f *Fs) accountState() *accountState {
 	if state, ok := accounts.Load(key); ok {
 		return state.(*accountState)
 	}
-	state, _ := accounts.LoadOrStore(key, new(accountState))
+	state, _ := accounts.LoadOrStore(key, newAccountState())
 	return state.(*accountState)
 }
 

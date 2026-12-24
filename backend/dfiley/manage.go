@@ -65,16 +65,23 @@ func (f *Fs) directoryPrefix(dir string) (string, error) {
 func (o *Object) Remove(ctx context.Context) error {
 	unlock := o.fs.lockPublication()
 	defer unlock()
-	defer o.fs.DirCacheFlush()
 	return o.fs.deleteFile(ctx, o.id)
 }
 
 var errFileStillListed = errors.New("dfiley still has the file after deletion")
 
-func (f *Fs) deleteFile(ctx context.Context, id string) error {
+// deleteFile deletes a file and updates the cached listing. The caller holds
+// the publication lock.
+func (f *Fs) deleteFile(ctx context.Context, id string) (err error) {
+	defer func() {
+		if err == nil {
+			f.accountState().apply(listedFile{id: id})
+		} else {
+			f.accountState().removed()
+		}
+	}()
 	deleteErr := f.client.fileForm(ctx, url.PathEscape(id)+"/delete", url.Values{"_method": {"DELETE"}})
 	var found bool
-	var err error
 	if errors.Is(deleteErr, fs.ErrorObjectNotFound) {
 		// A missing route looks the same as a missing file, so only the
 		// listing can confirm that the file is gone.
@@ -148,7 +155,9 @@ func (f *Fs) Purge(ctx context.Context, dir string) error {
 	submitted := 0
 	for batch := range slices.Chunk(ids, deleteBatchSize) {
 		form := url.Values{"ids": {strings.Join(batch, ",")}}
-		if err := f.client.fileForm(ctx, "delete/all", form); err != nil {
+		err := f.client.fileForm(ctx, "delete/all", form)
+		f.accountState().removed()
+		if err != nil {
 			return fmt.Errorf("dfiley purge stopped after submitting %d of %d file IDs: %w", submitted, len(ids), err)
 		}
 		submitted += len(batch)

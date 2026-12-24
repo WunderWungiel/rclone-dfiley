@@ -99,8 +99,14 @@ func TestPutDirectOverwrite(t *testing.T) {
 			}
 			delete(files, oldID)
 			http.Redirect(w, r, "/user/files", http.StatusFound)
-		case "/user/files/" + oldID + "/edit":
-			http.NotFound(w, r)
+		case "/user/files/" + oldID + "/edit", "/user/files/" + newID + "/edit":
+			id := strings.Split(r.URL.Path, "/")[3]
+			name, ok := files[id]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `<form action="/user/files/%s/update"><input name="filename" value="%s"><input name="access_status" value="0"></form>`, id, html.EscapeString(name))
 		default:
 			t.Errorf("unexpected request to %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -190,6 +196,8 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 		case "/user/files/" + newID + "/delete":
 			tempName = ""
 			http.Redirect(w, r, "/user/files", http.StatusFound)
+		case "/user/files/" + oldID + "/edit":
+			_, _ = fmt.Fprintf(w, `<form action="/user/files/%s/update"><input name="filename" value="%s"><input name="access_status" value="0"></form>`, oldID, originalName)
 		case "/user/files/" + newID + "/edit":
 			http.NotFound(w, r)
 		default:

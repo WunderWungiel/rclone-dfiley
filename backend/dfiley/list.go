@@ -18,8 +18,6 @@ import (
 	"golang.org/x/net/html"
 )
 
-const directoryCacheTTL = 30 * time.Second
-
 // maxRepeatedPages bounds a scan if the site stops honouring page numbers.
 // A single repeated page can come from files added during the scan.
 const maxRepeatedPages = 3
@@ -113,6 +111,16 @@ func findFile(dirs map[string]*directory, fullPath string) *listedFile {
 	return nil
 }
 
+// hasFile reports whether the file with this ID is listed at fullPath, which
+// can have several files.
+func hasFile(dirs map[string]*directory, fullPath, id string) bool {
+	parent, name := path.Split(fullPath)
+	dir := dirs[strings.TrimSuffix(parent, "/")]
+	return dir != nil && slices.ContainsFunc(dir.files, func(file listedFile) bool {
+		return file.id == id && file.name == name
+	})
+}
+
 func checkFileAncestors(dirs map[string]*directory, fullPath string) error {
 	for parent := path.Dir(fullPath); parent != "." && parent != "/"; parent = path.Dir(parent) {
 		if findFile(dirs, parent) != nil {
@@ -129,36 +137,38 @@ func (f *Fs) object(remote string, file listedFile) *Object {
 
 // DirCacheFlush invalidates cached listings across all roots of this account.
 func (f *Fs) DirCacheFlush() {
-	f.accountState().generation.Add(1)
+	f.accountState().flush()
 }
 
-// listDirectories replaces the cached snapshot only after all pages succeed.
-// Readers can use a returned snapshot without holding listMu.
 func (f *Fs) listDirectories(ctx context.Context) (map[string]*directory, error) {
-	f.listMu.Lock()
-	defer f.listMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	return f.directories(ctx, directoryCacheTTL)
+}
+
+// directories returns the virtual directory tree, from a listing no older
+// than maxAge. Readers can use a returned tree without holding dirsMu.
+func (f *Fs) directories(ctx context.Context, maxAge time.Duration) (map[string]*directory, error) {
+	files, version, err := f.accountFiles(ctx, maxAge)
+	if err != nil {
 		return nil, err
 	}
-	generation := f.accountState().generation.Load()
-	if f.dirs != nil && f.listGeneration == generation && time.Now().Before(f.expiresAt) {
-		return f.dirs, nil
+	f.dirsMu.Lock()
+	defer f.dirsMu.Unlock()
+	if f.dirs == nil || f.dirsVersion != version {
+		f.dirs, f.dirsVersion = f.buildDirectories(files), version
 	}
+	return f.dirs, nil
+}
 
+func (f *Fs) buildDirectories(files []listedFile) map[string]*directory {
 	dirs := map[string]*directory{"": {}}
-	seen := make(map[string]bool)
-	err := f.scanFiles(ctx, func(file listedFile) bool {
-		if seen[file.id] {
-			return true
-		}
-		seen[file.id] = true
+	for _, file := range files {
 		name := f.opt.Enc.ToStandardPath(file.name)
 		parts := strings.Split(name, "/")
 		// Empty components have no representation in an rclone path.
 		// Skip them rather than collapsing them onto a different file.
 		if slices.Contains(parts, "") {
 			fs.Logf(f, "Cannot list file %q because its name contains an empty path component", file.name)
-			return true
+			continue
 		}
 		parent := ""
 		for _, child := range parts[:len(parts)-1] {
@@ -172,16 +182,8 @@ func (f *Fs) listDirectories(ctx context.Context) (map[string]*directory, error)
 		file.rawName = file.name
 		file.name = parts[len(parts)-1]
 		dirs[parent].files = append(dirs[parent].files, file)
-		return true
-	})
-	if err != nil {
-		return nil, err
 	}
-
-	f.dirs = dirs
-	f.expiresAt = time.Now().Add(directoryCacheTTL)
-	f.listGeneration = generation
-	return dirs, nil
+	return dirs
 }
 
 type listResult struct {

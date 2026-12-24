@@ -51,37 +51,37 @@ func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object,
 
 	unlock := f.lockPublication()
 	defer unlock()
-	f.DirCacheFlush()
-	dirs, err := f.listDirectories(ctx)
+	srcPath := path.Join(o.fs.root, o.remote)
+	done := false
+	err = f.checkListing(ctx, func(dirs map[string]*directory) (bool, error) {
+		if err := checkFileAncestors(dirs, fullPath); err != nil {
+			return false, err
+		}
+		if file := findFile(dirs, fullPath); file != nil {
+			if file.id == o.id {
+				done = true
+				return false, nil
+			}
+			if fullPath != srcPath {
+				return false, fmt.Errorf("dfiley file %q already exists", fullPath)
+			}
+		}
+		done = false
+		if dirs[fullPath] != nil {
+			return false, fs.ErrorIsDir
+		}
+		if !hasFile(dirs, srcPath, o.id) {
+			return false, fs.ErrorObjectNotFound
+		}
+		return f.hasPath(ctx, o.id, srcPath), nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := checkFileAncestors(dirs, fullPath); err != nil {
-		return nil, err
-	}
-	if file := findFile(dirs, fullPath); file != nil {
-		if file.id == o.id {
-			return moved, nil
-		}
-		if fullPath != path.Join(o.fs.root, o.remote) {
-			return nil, fmt.Errorf("dfiley file %q already exists", fullPath)
-		}
-	}
-	if dirs[fullPath] != nil {
-		return nil, fs.ErrorIsDir
-	}
-	currentName, found, err := f.fileNameByID(ctx, o.id)
-	if err != nil {
-		return nil, err
-	}
-	if found && currentName == filename {
+	if done {
 		return moved, nil
 	}
-	if !found || f.opt.Enc.ToStandardPath(currentName) != path.Join(o.fs.root, o.remote) {
-		return nil, fs.ErrorObjectNotFound
-	}
 
-	defer f.DirCacheFlush()
 	if err := f.moveFile(ctx, o.id, filename); err != nil {
 		return nil, fmt.Errorf("moving %q to %q: %w", o.remote, remote, err)
 	}
@@ -253,11 +253,25 @@ func (f *Fs) moveFile(ctx context.Context, id, filename string) error {
 	return f.renameFile(ctx, id, filename, form)
 }
 
-func (f *Fs) renameFile(ctx context.Context, id, filename string, form url.Values) error {
+// renameFile renames a file and updates the cached listing.
+func (f *Fs) renameFile(ctx context.Context, id, filename string, form url.Values) (err error) {
+	defer func() {
+		if err == nil {
+			f.accountState().apply(listedFile{id: id, name: filename})
+		} else {
+			f.DirCacheFlush()
+		}
+	}()
 	if err := f.submitRename(ctx, id, filename, form); err != nil {
 		return err
 	}
 	// Laravel can return the same redirect when it rejects a field.
+	if form, err := f.client.fileEditSettings(ctx, id); err == nil && form.Has("filename") {
+		if form.Get("filename") != filename {
+			return errors.New("dfiley did not store the requested filename")
+		}
+		return nil
+	}
 	name, found, err := f.fileNameByID(ctx, id)
 	if err != nil {
 		return fmt.Errorf("checking dfiley rename: %w", err)
@@ -273,8 +287,9 @@ func (f *Fs) submitRename(ctx context.Context, id, filename string, form url.Val
 	return f.client.fileForm(ctx, url.PathEscape(id)+"/update", form)
 }
 
-// fileEditSettings reads the values the site's edit form submits along
-// with the new name, so a move retains the existing sharing settings.
+// fileEditSettings reads the values the site's edit form submits, so a move
+// retains the existing sharing settings. They include the current filename if
+// the form has it.
 func (c *client) fileEditSettings(ctx context.Context, id string) (url.Values, error) {
 	filePath := "/user/files/" + url.PathEscape(id)
 	res, err := c.call(ctx, http.MethodGet, filePath+"/edit", nil, nil, false)
@@ -303,7 +318,7 @@ func (c *client) fileEditSettings(ctx context.Context, id string) (url.Values, e
 		form := url.Values{}
 		for field := range n.Descendants() {
 			name := attr(field, "name")
-			if field.Type != html.ElementNode || (name != "access_status" && name != "password") || hasAttr(field, "disabled") {
+			if field.Type != html.ElementNode || (name != "access_status" && name != "password" && name != "filename") || hasAttr(field, "disabled") {
 				continue
 			}
 			switch field.Data {

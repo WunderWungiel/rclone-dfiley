@@ -95,7 +95,7 @@ func (s *mutationSite) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch action {
 		case "edit":
-			_, _ = fmt.Fprintf(w, `<form action="/user/files/%s/update"><input name="access_status" value="0"></form>`, id)
+			_, _ = fmt.Fprintf(w, `<form action="/user/files/%s/update"><input name="filename" value="%s"><input name="access_status" value="0"></form>`, id, html.EscapeString(s.files[id]))
 		case "update":
 			if id != s.rejectRename {
 				name := r.FormValue("filename")
