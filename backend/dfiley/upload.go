@@ -174,14 +174,15 @@ func (f *Fs) findTemporaryUpload(ctx context.Context, filename string) (string, 
 
 // directUploadStart is the response from POST /upload/direct. The site
 // creates an S3 multipart upload and returns presigned PUT URLs for its parts.
+// Numbers may be quoted, as they are in the page's uploadConfig.
 type directUploadStart struct {
-	Type     string `json:"type"`
-	Message  string `json:"msg"`
-	Token    string `json:"token"`
-	PartSize int64  `json:"part_size"`
+	siteMessage
+	Type     string      `json:"type"`
+	Token    string      `json:"token"`
+	PartSize json.Number `json:"part_size"`
 	Parts    []struct {
-		PartNumber int    `json:"part_number"`
-		URL        string `json:"url"`
+		PartNumber json.Number `json:"part_number"`
+		URL        string      `json:"url"`
 	} `json:"parts"`
 }
 
@@ -221,20 +222,25 @@ func (c *client) upload(ctx context.Context, in io.Reader, size int64, options [
 		return "", fmt.Errorf("starting direct upload: HTTP %d", startRes.StatusCode)
 	}
 	var start directUploadStart
-	if err := json.NewDecoder(io.LimitReader(startRes.Body, 256<<10)).Decode(&start); err != nil {
+	if err := json.NewDecoder(io.LimitReader(startRes.Body, 4<<20)).Decode(&start); err != nil {
 		return "", errors.New("invalid dfiley direct upload response")
 	}
-	if start.Type != "success" || start.Token == "" || start.PartSize <= 0 || len(start.Parts) == 0 {
-		return "", errors.New("dfiley rejected the upload")
+	if start.Type != "success" {
+		return "", start.wrap(errors.New("dfiley rejected the upload"))
+	}
+	partSize, err := start.PartSize.Int64()
+	if err != nil || partSize <= 0 || start.Token == "" || len(start.Parts) == 0 {
+		return "", errors.New("dfiley direct upload response is missing its token, part size or parts")
 	}
 	partURLs := make(map[int64]string, len(start.Parts))
 	for _, part := range start.Parts {
-		if part.PartNumber <= 0 || part.URL == "" || partURLs[int64(part.PartNumber)] != "" {
+		number, err := part.PartNumber.Int64()
+		if err != nil || number <= 0 || part.URL == "" || partURLs[number] != "" {
 			return "", errors.New("invalid dfiley direct upload parts")
 		}
-		partURLs[int64(part.PartNumber)] = part.URL
+		partURLs[number] = part.URL
 	}
-	chunks := 1 + (size-1)/start.PartSize
+	chunks := 1 + (size-1)/partSize
 	if int64(len(start.Parts)) != chunks {
 		return "", errors.New("dfiley direct upload returned a wrong number of parts")
 	}
@@ -249,14 +255,14 @@ func (c *client) upload(ctx context.Context, in io.Reader, size int64, options [
 		}
 	}()
 
-	buf := make([]byte, min(start.PartSize, size))
+	buf := make([]byte, min(partSize, size))
 	completed := make([]directUploadPart, 0, chunks)
 	for index := int64(1); index <= chunks; index++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		offset := (index - 1) * start.PartSize
-		n := min(start.PartSize, size-offset)
+		offset := (index - 1) * partSize
+		n := min(partSize, size-offset)
 		if _, err := io.ReadFull(in, buf[:n]); err != nil {
 			return "", fmt.Errorf("reading upload part %d/%d of %s: %w", index, chunks, filename, err)
 		}
@@ -289,8 +295,8 @@ func (c *client) upload(ctx context.Context, in io.Reader, size int64, options [
 		return "", &finalChunkError{filename: filename, err: fmt.Errorf("completing upload %s: HTTP %d", filename, res.StatusCode)}
 	}
 	var result struct {
+		siteMessage
 		Type       string `json:"type"`
-		Message    string `json:"msg"`
 		DownloadID string `json:"download_id"`
 	}
 	err = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&result)
@@ -298,7 +304,7 @@ func (c *client) upload(ctx context.Context, in io.Reader, size int64, options [
 		return "", &finalChunkError{filename: filename, err: errors.New("invalid dfiley upload response")}
 	}
 	if result.Type != "success" {
-		return "", &finalChunkError{filename: filename, err: errors.New("dfiley rejected the upload")}
+		return "", &finalChunkError{filename: filename, err: result.wrap(errors.New("dfiley rejected the upload"))}
 	}
 	id, ok := strings.CutPrefix(result.DownloadID, "download_")
 	if !ok || !fileIDPattern.MatchString(id) {
@@ -326,11 +332,7 @@ func (c *client) uploadPart(ctx context.Context, link string, data []byte) (stri
 		}
 		res, err = c.downloadHTTP.Do(req)
 		if err != nil {
-			// http.Client errors include the signed URL.
-			var requestErr *url.Error
-			if errors.As(err, &requestErr) {
-				err = requestErr.Err
-			}
+			err = hideURL(err)
 			return ctx.Err() == nil && fserrors.ShouldRetry(err), err
 		}
 		if res.StatusCode < 200 || res.StatusCode >= 300 {

@@ -2,6 +2,7 @@ package dfiley
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,24 @@ import (
 
 const directoryCacheTTL = 30 * time.Second
 
-var fileIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{15}$`)
+// maxRepeatedPages bounds a scan if the site stops honouring page numbers.
+// A single repeated page can come from files added during the scan.
+const maxRepeatedPages = 3
+
+// scanConcurrency is how many listing pages to request at once. Every upload
+// scans the whole account, which has to fit in restic's request timeout. The
+// pacer still limits the request rate.
+const scanConcurrency = 4
+
+// listPageSize is how many files the site shows on a page.
+const listPageSize = 20
+
+var (
+	fileIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// checkboxIDPattern is strict because cards could gain other checkboxes.
+	checkboxIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{15}$`)
+	editPathPattern   = regexp.MustCompile(`^/user/files/([A-Za-z0-9_-]+)/edit$`)
+)
 
 type listedFile struct {
 	id   string
@@ -166,20 +184,67 @@ func (f *Fs) listDirectories(ctx context.Context) (map[string]*directory, error)
 	return dirs, nil
 }
 
-// scanFiles reads the account listing directly. Returning false stops the scan.
+type listResult struct {
+	files []listedFile
+	pager listPager
+	err   error
+}
+
+// scanFiles reads the account listing directly, visiting files in listing
+// order. Returning false stops the scan.
 func (f *Fs) scanFiles(ctx context.Context, visit func(listedFile) bool) error {
-	for page := 1; ; page++ {
-		files, next, err := f.listPage(ctx, page)
-		if err != nil {
-			return fmt.Errorf("listing dfiley files page %d: %w", page, err)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // drops the pages requested ahead
+	pending := make(map[int]chan listResult)
+	request := func(page int) {
+		if pending[page] != nil {
+			return
 		}
+		result := make(chan listResult, 1)
+		pending[page] = result
+		go func() {
+			files, pager, err := f.listPage(ctx, page)
+			result <- listResult{files, pager, err}
+		}()
+	}
+	last := 0 // highest page number that the pager has shown
+	seen := make(map[string]bool)
+	repeats := 0
+	for page, guess := 1, false; ; page++ {
+		request(page)
+		for ahead := page + 1; ahead < page+scanConcurrency && ahead <= last; ahead++ {
+			request(ahead)
+		}
+		result := <-pending[page]
+		delete(pending, page)
+		if result.err != nil {
+			return fmt.Errorf("listing dfiley files page %d: %w", page, result.err)
+		}
+		files, next := result.files, result.pager.next
+		last = max(last, result.pager.last)
+		known := len(seen)
 		for _, file := range files {
+			seen[file.id] = true
 			if !visit(file) {
 				return nil
 			}
 		}
-		if next == 0 {
+		if len(seen) > known {
+			repeats = 0
+		} else if repeats++; guess {
 			return nil
+		} else if repeats >= maxRepeatedPages {
+			return errors.New("dfiley listing keeps repeating the same files")
+		}
+		if next == 0 {
+			// A full last page can also mean that the pager was not
+			// recognised, which would silently hide the remaining files.
+			if len(files) < listPageSize {
+				return nil
+			}
+			next, guess = page+1, true
+		} else {
+			guess = false
 		}
 		if next != page+1 {
 			return fmt.Errorf("unexpected dfiley listing page %d after page %d", next, page)
@@ -199,35 +264,57 @@ func (f *Fs) fileNameByID(ctx context.Context, id string) (string, bool, error) 
 	return name, name != "", err
 }
 
-func (f *Fs) listPage(ctx context.Context, page int) ([]listedFile, int, error) {
+func (f *Fs) listPage(ctx context.Context, page int) ([]listedFile, listPager, error) {
 	res, err := f.client.call(ctx, http.MethodGet, "/user/files?page="+strconv.Itoa(page), nil, nil, false)
 	if err != nil {
-		return nil, 0, err
+		return nil, listPager{}, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("HTTP %d", res.StatusCode)
+		return nil, listPager{}, fmt.Errorf("HTTP %d", res.StatusCode)
 	}
-	return parseListPage(res.Body)
+	return parseListPage(res.Body, page)
 }
 
-func parseListPage(r io.Reader) ([]listedFile, int, error) {
+// listPager holds the next page's number, or 0 on the last page, and the
+// highest page number after this one that the pager links to, if any.
+type listPager struct {
+	next, last int
+}
+
+// parseListPage returns the files on a page and where to continue. Markup it
+// does not recognise is an error, because missing files look like deleted
+// ones to rclone.
+func parseListPage(r io.Reader, page int) ([]listedFile, listPager, error) {
 	doc, err := html.Parse(r)
 	if err != nil {
-		return nil, 0, err
+		return nil, listPager{}, err
 	}
 	var files []listedFile
-	var next int
+	var pager listPager
 	var empty bool
+	linked := make(map[string]bool)
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
+		}
+		if n.Data == "a" {
+			href, err := url.Parse(attr(n, "href"))
+			if err == nil {
+				if match := editPathPattern.FindStringSubmatch(href.Path); match != nil {
+					linked[match[1]] = true
+				}
+				number, err := strconv.Atoi(href.Query().Get("page"))
+				if err == nil && number > page && (href.Path == "" || href.Path == "/user/files") {
+					pager.last = max(pager.last, number)
+				}
+			}
 		}
 		switch {
 		case hasClass(n, "filemanager-file"):
 			file, err := parseFileCard(n)
 			if err != nil {
-				return nil, 0, err
+				return nil, listPager{}, err
 			}
 			files = append(files, file)
 		case hasClass(n, "empty"):
@@ -235,22 +322,32 @@ func parseListPage(r io.Reader) ([]listedFile, int, error) {
 		case n.Data == "a" && hasClass(n, "page-link") && attr(n, "rel") == "next":
 			href, err := url.Parse(attr(n, "href"))
 			if err != nil {
-				return nil, 0, fmt.Errorf("invalid dfiley pagination link")
+				return nil, listPager{}, fmt.Errorf("invalid dfiley pagination link")
 			}
-			next, err = strconv.Atoi(href.Query().Get("page"))
-			if err != nil || next <= 0 {
-				return nil, 0, fmt.Errorf("invalid dfiley pagination page")
+			pager.next, err = strconv.Atoi(href.Query().Get("page"))
+			if err != nil || pager.next <= 0 {
+				return nil, listPager{}, fmt.Errorf("invalid dfiley pagination page")
 			}
 		}
 	}
-	if len(files) == 0 && !empty {
-		return nil, 0, fmt.Errorf("dfiley response has no file cards or empty listing")
+	for _, file := range files {
+		delete(linked, file.id)
 	}
-	return files, next, nil
+	if len(linked) > 0 {
+		return nil, listPager{}, fmt.Errorf("dfiley listing links to %d files outside the file cards", len(linked))
+	}
+	if pager.next == 0 && pager.last > 0 {
+		pager.next = page + 1
+	}
+	if len(files) == 0 && !empty {
+		return nil, listPager{}, fmt.Errorf("dfiley response has no file cards or empty listing")
+	}
+	return files, pager, nil
 }
 
 func parseFileCard(card *html.Node) (listedFile, error) {
 	var file listedFile
+	var linkID string
 	for n := range card.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
@@ -258,12 +355,22 @@ func parseFileCard(card *html.Node) (listedFile, error) {
 		switch {
 		case n.Data == "input" && attr(n, "type") == "checkbox":
 			id := attr(n, "id")
-			if fileIDPattern.MatchString(id) {
+			if checkboxIDPattern.MatchString(id) {
 				file.id = id
 			}
 		case hasClass(n, "filemanager-file-title"):
 			file.name = nodeText(n)
 		}
+		if href, err := url.Parse(attr(n, "href")); err == nil && n.Data == "a" {
+			if match := editPathPattern.FindStringSubmatch(href.Path); match != nil {
+				linkID = match[1]
+			}
+		}
+	}
+	if file.id == "" {
+		file.id = linkID
+	} else if linkID != "" && linkID != file.id {
+		return listedFile{}, fmt.Errorf("dfiley file card has conflicting IDs")
 	}
 	if file.id == "" || file.name == "" {
 		return listedFile{}, fmt.Errorf("dfiley file card is missing its ID or name")

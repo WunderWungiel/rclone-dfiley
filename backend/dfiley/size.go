@@ -23,6 +23,15 @@ func (o *Object) fetchSize(ctx context.Context) error {
 	}
 	size, err := o.fs.client.probeSize(ctx, o.id)
 	if errors.Is(err, fs.ErrorObjectNotFound) {
+		// A missing route looks the same as a missing file. Hiding a file that
+		// still exists could make a sync delete its copy elsewhere.
+		_, found, scanErr := o.fs.fileNameByID(ctx, o.id)
+		if scanErr != nil {
+			return fmt.Errorf("checking whether %q still exists: %w", o.remote, scanErr)
+		}
+		if found {
+			return fmt.Errorf("getting exact size of %q: dfiley lists the file but its download endpoint returned HTTP 404", o.remote)
+		}
 		o.fs.DirCacheFlush()
 		return fs.ErrorObjectNotFound
 	}
@@ -67,7 +76,7 @@ func (c *client) probeSize(ctx context.Context, id string) (int64, error) {
 		return 0, err
 	}
 	headers := http.Header{"Range": {"bytes=0-0"}, "Accept-Encoding": {"identity"}}
-	res, err := c.downloadGet(ctx, link, headers, false,
+	res, err := c.downloadGet(ctx, link, headers,
 		http.StatusPartialContent, http.StatusOK, http.StatusRequestedRangeNotSatisfiable)
 	if err != nil {
 		return 0, err

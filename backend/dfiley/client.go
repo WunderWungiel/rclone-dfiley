@@ -3,12 +3,14 @@ package dfiley
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -420,13 +422,13 @@ func (c *client) send(ctx context.Context, method, path string, headers http.Hea
 			}
 			res, err = c.http.Do(req)
 			if err == nil && res.StatusCode >= 400 {
+				err = responseError(res)
 				_ = res.Body.Close()
-				err = fmt.Errorf("dfiley HTTP %d", res.StatusCode)
 				// A 403 is dfiley throttling automated traffic, not a bad
 				// request. Let the pacer finish immediately; the outer loop
 				// waits on the shared context-aware throttle gate.
-				if res.StatusCode == http.StatusForbidden {
-					c.noteThrottle()
+				if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests {
+					c.noteThrottle(retryAfter(res))
 					throttled = true
 					retryableErr = true
 					return false, err
@@ -461,8 +463,53 @@ func (c *client) send(ctx context.Context, method, path string, headers http.Hea
 	return res, err
 }
 
-func (c *client) noteThrottle() {
-	until := time.Now().Add(c.throttle)
+// responseError describes an HTTP error, with the site's own explanation if
+// it sent one as JSON.
+func responseError(res *http.Response) error {
+	err := fmt.Errorf("dfiley HTTP %d", res.StatusCode)
+	if res.Header.Get("Cf-Mitigated") == "challenge" {
+		return fmt.Errorf("%w: Cloudflare asks for a browser check", err)
+	}
+	if !strings.Contains(res.Header.Get("Content-Type"), "json") {
+		return err
+	}
+	var message siteMessage
+	if json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&message) != nil {
+		return err
+	}
+	return message.wrap(err)
+}
+
+// siteMessage holds the fields in which the site's JSON responses explain an
+// error: the uploader reads msg, the download page reads error, and Laravel
+// itself uses message. They are untyped so that an unexpected type can't
+// break decoding the rest of the response.
+type siteMessage struct {
+	Msg     any `json:"msg"`
+	Error   any `json:"error"`
+	Message any `json:"message"`
+}
+
+func (m siteMessage) wrap(err error) error {
+	for _, value := range []any{m.Msg, m.Error, m.Message} {
+		if text, ok := value.(string); ok && text != "" {
+			return fmt.Errorf("%w: %.300q", err, text)
+		}
+	}
+	return err
+}
+
+// retryAfter returns the wait in seconds that a response asks for, if any.
+func retryAfter(res *http.Response) time.Duration {
+	seconds, err := strconv.ParseUint(res.Header.Get("Retry-After"), 10, 16)
+	if err != nil {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (c *client) noteThrottle(wait time.Duration) {
+	until := time.Now().Add(max(wait, c.throttle))
 	c.throttleMu.Lock()
 	if until.After(c.throttleUntil) {
 		c.throttleUntil = until
@@ -505,7 +552,7 @@ func (c *client) waitForThrottle(ctx context.Context, waited *time.Duration) err
 func (c *client) throttleError(err, waitErr error) error {
 	if errors.Is(waitErr, errThrottleBudget) {
 		if err == nil {
-			err = errors.New("dfiley HTTP 403")
+			err = errors.New("dfiley is throttling requests")
 		}
 		return pacer.RetryAfterError(err, c.throttle)
 	}

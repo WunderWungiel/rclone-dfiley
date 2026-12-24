@@ -18,6 +18,10 @@ import (
 // The listing only has rounded sizes, which rclone must not take as exact.
 func TestCopyWithoutExactSize(t *testing.T) {
 	data := strings.Repeat("x", 5000) // listed as "4.88 KB"
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, data)
+	}))
+	t.Cleanup(store.Close)
 	var site *httptest.Server
 	site = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -31,9 +35,7 @@ func TestCopyWithoutExactSize(t *testing.T) {
 		case "/aaaaaaaaaaaaaaa/download/create":
 			_, _ = fmt.Fprintf(w, `{"type":"success","download_link":"%s/link"}`, site.URL)
 		case "/link":
-			http.Redirect(w, r, site.URL+"/object", http.StatusFound)
-		case "/object":
-			_, _ = fmt.Fprint(w, data)
+			http.Redirect(w, r, store.URL+"/object", http.StatusFound)
 		default:
 			http.NotFound(w, r)
 		}

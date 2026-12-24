@@ -209,7 +209,7 @@ func TestStorageForbiddenResponsesAreNotRetried(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 
-	if _, err := c.downloadGet(ctx, store.URL+"/download", nil, false, http.StatusOK); err == nil {
+	if _, err := c.downloadGet(ctx, store.URL+"/download", nil, http.StatusOK); err == nil {
 		t.Fatal("expected the forbidden download to fail")
 	}
 	if _, err := c.uploadPart(ctx, store.URL+"/upload", []byte("data")); err == nil {

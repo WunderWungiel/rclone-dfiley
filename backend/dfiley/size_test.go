@@ -67,6 +67,7 @@ func TestExactSizeRecordedDownload(t *testing.T) {
 	const wantSize = int64(99614720)
 	var probes atomic.Int32
 	var response atomic.Int32
+	var gone atomic.Bool
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		probes.Add(1)
 		if r.Method != http.MethodGet || r.Header.Get("Range") != "bytes=0-0" {
@@ -98,9 +99,14 @@ func TestExactSizeRecordedDownload(t *testing.T) {
 		switch r.URL.Path {
 		case "/user/files":
 			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			if gone.Load() {
+				_, _ = fmt.Fprint(w, `<div class="empty"></div>`)
+				return
+			}
 			_, _ = w.Write(listing)
 		case "/aaaaaaaaaaaaaaa/download/create":
 			if response.Load() == 5 {
+				gone.Store(true) // deleted after the listing was read
 				http.NotFound(w, r)
 				return
 			}
@@ -182,6 +188,8 @@ func TestExactSizeRecordedDownload(t *testing.T) {
 	if _, err := stale.NewObject(ctx, "probe/big.bin"); err != fs.ErrorObjectNotFound {
 		t.Errorf("NewObject for a deleted file returned %v, want %v", err, fs.ErrorObjectNotFound)
 	}
+	gone.Store(false)
+	stale.DirCacheFlush()
 	if entries, err := stale.List(ctx, "probe"); err != nil || len(entries) != 0 {
 		t.Errorf("List with a deleted file returned %v, %v, want an empty listing", entries, err)
 	}

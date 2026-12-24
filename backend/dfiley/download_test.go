@@ -57,7 +57,7 @@ func TestOpenDownload(t *testing.T) {
 			http.Redirect(w, r, store.URL+"/object?signature=test%2Bvalue", http.StatusFound)
 		}
 	})
-	obj := &Object{fs: &Fs{client: c}, id: "aaaaaaaaaaaaaaa", size: 6}
+	obj := &Object{fs: &Fs{client: c}, id: "aaaaaaaaaaaaaaa", size: 10}
 	for _, tc := range []struct {
 		name string
 		opts []fs.OpenOption

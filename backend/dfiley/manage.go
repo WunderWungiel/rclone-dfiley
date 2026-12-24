@@ -73,10 +73,15 @@ var errFileStillListed = errors.New("dfiley still has the file after deletion")
 
 func (f *Fs) deleteFile(ctx context.Context, id string) error {
 	deleteErr := f.client.fileForm(ctx, url.PathEscape(id)+"/delete", url.Values{"_method": {"DELETE"}})
+	var found bool
+	var err error
 	if errors.Is(deleteErr, fs.ErrorObjectNotFound) {
-		return nil
+		// A missing route looks the same as a missing file, so only the
+		// listing can confirm that the file is gone.
+		_, found, err = f.fileNameByID(ctx, id)
+	} else {
+		found, err = f.fileExists(ctx, id)
 	}
-	found, err := f.fileExists(ctx, id)
 	if err != nil && ctx.Err() != nil {
 		// The server may have received the delete before cancellation.
 		// Establish whether the old file survives before rolling back an overwrite.
