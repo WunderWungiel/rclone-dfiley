@@ -87,9 +87,12 @@ file name (`photos/2026/a.jpg`) and shows the parts as folders. So:
 ### Listing
 
 The website shows 20 files per page and can't list one folder, so the
-backend reads **the whole account**, one request per 20 files, and caches
-the result for 30 seconds. Uploads, moves and deletes read it again. With
-thousands of files, expect this to be slow.
+backend reads **the whole account**, one request per 20 files and up to 4 at
+a time, and caches the result for 30 seconds. Uploads, moves and deletes read
+it again. An account with 3000 files takes about 20 seconds to read.
+
+If a page doesn't look as expected, listing fails instead of leaving files
+out, so that `sync` can't mistake a change to the site for deleted files.
 
 ### Uploads
 
@@ -192,6 +195,12 @@ a web UI for restic, should work the same way (not tested).
 
 A larger `--pack-size` than restic's default 16 MiB means fewer files, which
 matters here because every listing reads the whole account.
+
+**Raise restic's timeout on large accounts.** Each upload reads the account's
+listing before it is published, one upload at a time, while restic gives up on
+a request after one minute by default. With thousands of files, add
+`-o rclone.timeout=10m` and `-o rclone.connections=2`. When restic gives up,
+uploads can be left behind as `rclone-<random>.bin` files.
 
 **Tested only at a small size:** restic 0.20.0 with 32 MiB of data, covering
 backup, restore, prune and `check --read-data` (see
@@ -302,8 +311,9 @@ Unit tests run against a fake server with sanitised captures:
 go build ./... && go vet ./... && go test ./backend/dfiley/...
 ```
 
-The integration suite needs a **throwaway** account, configured as a remote
-called `TestDfiley`. The command and the reason for its settings are in
+The integration suite needs an **empty throwaway** account, configured as a
+remote called `TestDfiley`. Every step reads the whole account, so a full one
+also makes the suite take hours. The command and the reason for its settings are in
 [restic-trial.md](restic-trial.md), along with the trial script
 [`scripts/restic-trial.sh`](../scripts/restic-trial.sh).
 

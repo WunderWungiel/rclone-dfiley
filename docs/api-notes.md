@@ -104,3 +104,14 @@ The list gives neither. Sizes: download/create + 1-byte ranged GET, cached by fi
   so always verify rather than trust the status.
 - Multi-chunk upload (95 MiB) works. Its ETag is multipart (`...-19`), so not an MD5 of the content.
   A 1-byte ranged GET returns the exact size in `Content-Range`.
+
+## Check on 2026-12-24
+- Unchanged, tested live: login, listing, direct upload (one part), edit form, rename,
+  download with and without a range, delete, `delete/all`, free space.
+- The new upload's edit form shows `access_status` 1 (public) until the rename sets it to 0.
+- `getUploadConfig` quotes its numbers. The site's JS parses `part_size` with `parseInt`,
+  so the backend accepts numbers and strings.
+- Errors: the uploader reads `msg`, the download page reads `error`.
+- The pager links to the last page (`1 2 ... 148 149`), newest files first. Pages past the end
+  are empty with HTTP 200. A page takes about 0.45 s; reading 149 pages took 73 s one
+  at a time and 22 s with 4 at once.
