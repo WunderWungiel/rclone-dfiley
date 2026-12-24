@@ -22,18 +22,18 @@ func TestCopyWithoutExactSize(t *testing.T) {
 	site = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/user/files":
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">
 				<div class="filemanager-file">
 					<input type="checkbox" id="aaaaaaaaaaaaaaa">
 					<a class="filemanager-file-title">a.bin</a>
 					<p class="filemanager-file-meta">4.88 KB</p>
 				</div>`)
 		case "/aaaaaaaaaaaaaaa/download/create":
-			fmt.Fprintf(w, `{"type":"success","download_link":"%s/link"}`, site.URL)
+			_, _ = fmt.Fprintf(w, `{"type":"success","download_link":"%s/link"}`, site.URL)
 		case "/link":
 			http.Redirect(w, r, site.URL+"/object", http.StatusFound)
 		case "/object":
-			fmt.Fprint(w, data)
+			_, _ = fmt.Fprint(w, data)
 		default:
 			http.NotFound(w, r)
 		}

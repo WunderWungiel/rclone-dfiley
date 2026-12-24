@@ -31,9 +31,9 @@ func TestPutDirectOverwrite(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/user/files":
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 			for id, name := range files {
-				fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span><span class="filemanager-file-meta">3 B</span></div>`, id, html.EscapeString(name))
+				_, _ = fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span><span class="filemanager-file-meta">3 B</span></div>`, id, html.EscapeString(name))
 			}
 		case "/upload/direct":
 			if r.Method != http.MethodPost {
@@ -49,7 +49,7 @@ func TestPutDirectOverwrite(t *testing.T) {
 				!strings.HasSuffix(r.Header.Get("Referer"), "/user/files") {
 				t.Error("direct upload is missing its temporary name, CSRF header, or Referer")
 			}
-			fmt.Fprintf(w, `{"type":"success","token":"upload-token","part_size":3,"parts":[{"part_number":1,"url":"http://%s/part/1"},{"part_number":2,"url":"http://%s/part/2"}]}`, r.Host, r.Host)
+			_, _ = fmt.Fprintf(w, `{"type":"success","token":"upload-token","part_size":3,"parts":[{"part_number":1,"url":"http://%s/part/1"},{"part_number":2,"url":"http://%s/part/2"}]}`, r.Host, r.Host)
 		case "/part/1":
 			if r.Method != http.MethodPut {
 				t.Errorf("unexpected part method %s", r.Method)
@@ -162,17 +162,17 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/user/files":
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
-			fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, oldID, originalName)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			_, _ = fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, oldID, originalName)
 			if tempName != "" {
-				fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, newID, html.EscapeString(tempName))
+				_, _ = fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span></div>`, newID, html.EscapeString(tempName))
 			}
 		case "/upload/direct":
 			tempName = r.FormValue("name")
 			if r.FormValue("size") != "1" || !strings.HasSuffix(tempName, ".bin") {
 				t.Error("one-byte direct upload must send its size and temporary name")
 			}
-			fmt.Fprintf(w, `{"type":"success","token":"token","part_size":16,"parts":[{"part_number":1,"url":"http://%s/part/1"}]}`, r.Host)
+			_, _ = fmt.Fprintf(w, `{"type":"success","token":"token","part_size":16,"parts":[{"part_number":1,"url":"http://%s/part/1"}]}`, r.Host)
 		case "/part/1":
 			data, err := io.ReadAll(r.Body)
 			if string(data) != "x" || err != nil || r.Method != http.MethodPut {
@@ -181,7 +181,7 @@ func TestUpdatePreservesOriginalWhenRenameIsRejected(t *testing.T) {
 			w.Header().Set("ETag", `"etag"`)
 			w.WriteHeader(http.StatusOK)
 		case "/upload/direct/complete":
-			fmt.Fprint(w, `{"type":"success","download_id":"download_bbbbbbbbbbbbbbb","download_link":"https://dfiley.com/bbbbbbbbbbbbbbb/file","preview_id":null,"preview_link":null}`)
+			_, _ = fmt.Fprint(w, `{"type":"success","download_id":"download_bbbbbbbbbbbbbbb","download_link":"https://dfiley.com/bbbbbbbbbbbbbbb/file","preview_id":null,"preview_link":null}`)
 		case "/user/files/" + newID + "/update":
 			if r.FormValue("filename") != originalName {
 				t.Error("Update must rename to the object's current path")

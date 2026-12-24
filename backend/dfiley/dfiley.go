@@ -190,12 +190,21 @@ func newFs(ctx context.Context, name, root string, opt *Options, baseURL string)
 	return f, err
 }
 
-func (f *Fs) Name() string             { return f.name }
-func (f *Fs) Root() string             { return f.root }
-func (f *Fs) String() string           { return "dfiley:" + f.root }
+// Name of the remote as passed into NewFs
+func (f *Fs) Name() string { return f.name }
+
+// Root of the remote as passed into NewFs
+func (f *Fs) Root() string   { return f.root }
+func (f *Fs) String() string { return "dfiley:" + f.root }
+
+// Precision reports that modification times are not supported
 func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
-func (f *Fs) Hashes() hash.Set         { return hash.Set(hash.None) }
-func (f *Fs) Features() *fs.Features   { return f.features }
+
+// Hashes returns the supported hash types (none)
+func (f *Fs) Hashes() hash.Set { return hash.Set(hash.None) }
+
+// Features returns the optional features of this Fs
+func (f *Fs) Features() *fs.Features { return f.features }
 
 // Object is a file in the dfiley account.
 type Object struct {
@@ -205,7 +214,10 @@ type Object struct {
 	size   int64
 }
 
-func (o *Object) Fs() fs.Info    { return o.fs }
+// Fs returns the parent Fs
+func (o *Object) Fs() fs.Info { return o.fs }
+
+// Remote returns the remote path
 func (o *Object) Remote() string { return o.remote }
 func (o *Object) String() string {
 	if o == nil {
@@ -213,17 +225,25 @@ func (o *Object) String() string {
 	}
 	return o.remote
 }
-func (o *Object) ID() string  { return o.id }
+
+// ID returns the Dfiley file ID
+func (o *Object) ID() string { return o.id }
+
+// Size returns the size of the object in bytes
 func (o *Object) Size() int64 { return o.size }
 
 // ModTime returns the Unix epoch because dfiley does not store source timestamps.
 func (o *Object) ModTime(context.Context) time.Time { return time.Unix(0, 0).UTC() }
-func (o *Object) Storable() bool                    { return true }
 
+// Storable reports that this object can be stored
+func (o *Object) Storable() bool { return true }
+
+// Hash is not supported by Dfiley
 func (o *Object) Hash(context.Context, hash.Type) (string, error) {
 	return "", hash.ErrUnsupported
 }
 
+// SetModTime is not supported by Dfiley
 func (o *Object) SetModTime(context.Context, time.Time) error { return fs.ErrorCantSetModTime }
 
 var (

@@ -29,9 +29,9 @@ func TestServerSideMove(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if r.URL.Path == "/user/files" {
-			fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
+			_, _ = fmt.Fprint(w, `<meta name="csrf-token" content="test-token">`)
 			for id, name := range files {
-				fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span><span class="filemanager-file-meta">3 B</span></div>`, id, html.EscapeString(name))
+				_, _ = fmt.Fprintf(w, `<div class="filemanager-file"><input type="checkbox" id="%s"><span class="filemanager-file-title">%s</span><span class="filemanager-file-meta">3 B</span></div>`, id, html.EscapeString(name))
 			}
 			return
 		}
@@ -42,7 +42,7 @@ func TestServerSideMove(t *testing.T) {
 		}
 		switch {
 		case action == "edit" && r.Method == http.MethodGet:
-			fmt.Fprintf(w, `<form method="post" action="/user/files/%s/update"><select name="access_status"><option value="0">Private</option><option value="1" selected>Public</option></select><input name="password" value="file password"></form>`, id)
+			_, _ = fmt.Fprintf(w, `<form method="post" action="/user/files/%s/update"><select name="access_status"><option value="0">Private</option><option value="1" selected>Public</option></select><input name="password" value="file password"></form>`, id)
 		case action == "update" && r.Method == http.MethodPost:
 			if !strings.HasSuffix(r.Referer(), "/user/files") {
 				http.Redirect(w, r, "/user/files/"+id+"/edit", http.StatusFound)
